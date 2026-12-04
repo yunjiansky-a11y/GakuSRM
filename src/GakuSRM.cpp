@@ -85,8 +85,9 @@ namespace
 		bool equipmentReceiver = false;
 	};
 
-	// DMM 2026-11-08 dump: CampusLiveBinder.SetupAsync, LiveEquipmentReceiver.UpdateEquipment,
-	// CrowdVolume.OnEnable and MobAudiencePenlightController.SetupPenlightSettings.
+	// DMM 2026-11-08 dump: CampusLiveBinder.SetupAsync, CampusActorLayout.ApplyToActors,
+	// LiveEquipmentReceiver.UpdateEquipment, CrowdVolume.get_AnimationComponent,
+	// MobAudiencePenlightController.SetupPenlightSettings and ControlPlayableAsset.GetControllableParticleSystems.
 	constexpr SceneComponent sceneComponents[] = {
 		{"campus-submodule.Runtime.dll", "Campus.Common", "CampusActorController", SceneRole::Actor},
 		{"campus-submodule.Runtime.dll", "Campus.Common", "CampusVirtualActorController", SceneRole::Actor},

@@ -1,6 +1,5 @@
-// GakuSMM — GakuLoader scene model manager panel page.
-// Independent IL2CPP scene scan (FindObjectsOfType(Type, includeInactive)),
-// naming-rule based folder tree, hide/restore via GameObject.SetActive.
+// GakuSRM — GakuLoader scene resource manager panel page.
+// IL2CPP scene and component discovery, hide/restore via GameObject.SetActive.
 
 #include "GakuPlugin.h"
 #include "GakuPluginMetadata.h"
@@ -17,11 +16,12 @@
 #include <map>
 #include <set>
 #include <algorithm>
-#include <set>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace
@@ -66,6 +66,50 @@ namespace
 	using fn_array_length = uintptr_t (*)(void*);
 	using fn_string_new = void* (*)(const char*);
 	using fn_array_new = void* (*)(void*, uintptr_t);
+	using fn_field_from_name = void* (*)(void*, const char*);
+	using fn_field_value_object = void* (*)(void*, void*);
+	using fn_object_class = void* (*)(void*);
+	using fn_object_unbox = void* (*)(void*);
+	using fn_class_assignable_from = bool (*)(void*, void*);
+	using fn_class_name = const char* (*)(void*);
+
+	enum class SceneRole { None, Actor, Equipment, Stage, Monitor, Effect, Audience, Camera, Light, Live, Mixed };
+
+	struct SceneComponent
+	{
+		const char* image;
+		const char* namespc;
+		const char* name;
+		SceneRole role;
+		bool required = true;
+		bool equipmentReceiver = false;
+	};
+
+	// DMM 2026-11-08 dump: CampusLiveBinder.SetupAsync, LiveEquipmentReceiver.UpdateEquipment,
+	// CrowdVolume.OnEnable and MobAudiencePenlightController.SetupPenlightSettings.
+	constexpr SceneComponent sceneComponents[] = {
+		{"campus-submodule.Runtime.dll", "Campus.Common", "CampusActorController", SceneRole::Actor},
+		{"campus-submodule.Runtime.dll", "Campus.Common", "CampusVirtualActorController", SceneRole::Actor},
+		{"campus-submodule.Runtime.dll", "Campus.Common.Live", "CampusLiveActor", SceneRole::Actor, false},
+		{"campus-submodule.Runtime.dll", "Campus.Common", "CampusActorLayout", SceneRole::Actor, false},
+		{"campus-submodule.Runtime.dll", "Campus.Live.Equipment", "LiveEquipmentReceiver", SceneRole::Equipment, true, true},
+		{"campus-submodule.Runtime.dll", "Campus.Live.Equipment", "LiveEquipmentController", SceneRole::Equipment, false},
+		{"campus-submodule.Runtime.dll", "Campus.Common.Live", "CampusLiveEnvironment", SceneRole::Stage},
+		{"campus-submodule.Runtime.dll", "CanvasRT", "CanvasRenderTexture", SceneRole::Monitor, false},
+		{"campus-submodule.Runtime.dll", "Campus.Common.Live", "CampusLiveTimelineController", SceneRole::Live},
+		{"campus-submodule.Runtime.dll", "Campus.Crowd", "CrowdVolume", SceneRole::Audience},
+		{"campus-submodule.Runtime.dll", "Campus.Crowd", "CrowdOcclusionVolume", SceneRole::Audience, false},
+		{"campus-submodule.Runtime.dll", "Campus.MobAudience", "MobAudiencePenlightController", SceneRole::Audience},
+		{"campus-submodule.Runtime.dll", "Campus.AudiencePenlight", "AudiencePenlightComponent", SceneRole::Audience, false},
+		{"campus-submodule.Runtime.dll", "Campus.AudiencePenlight", "AudiencePenlightVolume", SceneRole::Audience, false},
+		{"UnityEngine.ParticleSystemModule.dll", "UnityEngine", "ParticleSystem", SceneRole::Effect},
+		{"Unity.RenderPipelines.Core.Runtime.dll", "UnityEngine.Rendering", "Volume", SceneRole::Effect},
+		{"ProFlare.Runtime.dll", "", "ProFlare", SceneRole::Effect, false},
+		{"UnityEngine.CoreModule.dll", "UnityEngine", "Camera", SceneRole::Camera},
+		{"Cinemachine.dll", "Cinemachine", "CinemachineVirtualCameraBase", SceneRole::Camera},
+		{"UnityEngine.CoreModule.dll", "UnityEngine", "Light", SceneRole::Light},
+		{"campus-submodule.Runtime.dll", "Campus.DecalLight", "CampusDecalLight", SceneRole::Light, false},
+	};
 
 	struct Api
 	{
@@ -77,13 +121,25 @@ namespace
 		fn_class_type classType = nullptr;
 		fn_type_object typeObject = nullptr;
 		fn_array_length arrayLength = nullptr;
+		fn_field_value_object fieldValueObject = nullptr;
+		fn_object_class objectClass = nullptr;
+		fn_object_unbox objectUnbox = nullptr;
+		fn_class_assignable_from classAssignableFrom = nullptr;
+		fn_class_name className = nullptr;
 		void* gameObjectClass = nullptr;
 		void* gameObjectType = nullptr;
 		void* findAll = nullptr;
+		void* findByType = nullptr;
+		void* equipmentList = nullptr;
+		void* environmentDeviceClass = nullptr;
+		void* environmentDeviceType = nullptr;
+		void* getScene = nullptr;
+		std::vector<std::pair<const SceneComponent*, void*>> sceneTypes;
 		void* getName = nullptr;
 		void* getActive = nullptr;
 		void* setActive = nullptr;
 		void* instanceId = nullptr;
+		bool requiredSceneTypes = false;
 		bool ready = false;
 	};
 
@@ -99,7 +155,6 @@ namespace
 	void* g_pixelHeight = nullptr;
 	void* g_getTransform = nullptr;
 	void* g_getPosition = nullptr;
-	void* g_childCount = nullptr;
 	void* g_parent = nullptr;
 	void* g_getGameObject = nullptr;
 
@@ -158,14 +213,16 @@ namespace
 	template <typename T>
 	T Resolve(HMODULE module, const char* name) { return reinterpret_cast<T>(GetProcAddress(module, name)); }
 
-	void* Invoke(void* target, void* method, void** args)
+	void* Invoke(void* method, void* target, void** args, bool* succeeded = nullptr)
 	{
+		if (succeeded) *succeeded = false;
 		if (!method) return nullptr;
 		void* exception = nullptr;
 		void* result = nullptr;
-		try { result = g_api.invoke(target, method, args, &exception); }
+		try { result = g_api.invoke(method, target, args, &exception); }
 		catch (...) { Log("[SRM] native exception"); return nullptr; }
 		if (exception) { Log("[SRM] managed exception"); return nullptr; }
+		if (succeeded) *succeeded = true;
 		return result;
 	}
 
@@ -186,6 +243,11 @@ namespace
 		g_api.classType = Resolve<fn_class_type>(module, "il2cpp_class_get_type");
 		g_api.typeObject = Resolve<fn_type_object>(module, "il2cpp_type_get_object");
 		g_api.arrayLength = Resolve<fn_array_length>(module, "il2cpp_array_length");
+		g_api.fieldValueObject = Resolve<fn_field_value_object>(module, "il2cpp_field_get_value_object");
+		g_api.objectClass = Resolve<fn_object_class>(module, "il2cpp_object_get_class");
+		g_api.objectUnbox = Resolve<fn_object_unbox>(module, "il2cpp_object_unbox");
+		g_api.classAssignableFrom = Resolve<fn_class_assignable_from>(module, "il2cpp_class_is_assignable_from");
+		g_api.className = Resolve<fn_class_name>(module, "il2cpp_class_get_name");
 		if (!domainGet || !domainAssemblies || !assemblyImage || !imageName || !g_api.classFromName ||
 			!g_api.methodFromName || !g_api.invoke || !g_api.stringNew || !g_api.classType ||
 			!g_api.typeObject || !g_api.arrayLength)
@@ -195,43 +257,43 @@ namespace
 		size_t count = 0;
 		void** assemblies = domainAssemblies(domain, &count);
 		if (!assemblies) return false;
-		void* coreImage = nullptr;
-		void* bundleImage = nullptr;
-		void* corlibImage = nullptr;
+		std::unordered_map<std::string, void*> images;
 		for (size_t i = 0; i < count; ++i)
 		{
 			if (!assemblies[i]) continue;
 			void* image = assemblyImage(assemblies[i]);
 			const char* name = image ? imageName(image) : nullptr;
-			if (!name) continue;
-			if (!coreImage && strcmp(name, "UnityEngine.CoreModule.dll") == 0) coreImage = image;
-			if (!bundleImage && strcmp(name, "UnityEngine.AssetBundleModule.dll") == 0) bundleImage = image;
-			if (!corlibImage && (strcmp(name, "System.Private.CoreLib.dll") == 0 || strcmp(name, "mscorlib.dll") == 0))
-				corlibImage = image;
+			if (name) images.emplace(name, image);
 		}
+		void* coreImage = images["UnityEngine.CoreModule.dll"];
+		void* bundleImage = images["UnityEngine.AssetBundleModule.dll"];
+		void* corlibImage = images.count("System.Private.CoreLib.dll") ? images["System.Private.CoreLib.dll"] : images["mscorlib.dll"];
 		if (!coreImage) return false;
 		g_api.gameObjectClass = g_api.classFromName(coreImage, "UnityEngine", "GameObject");
 		void* objectClass = g_api.classFromName(coreImage, "UnityEngine", "Object");
 		if (!g_api.gameObjectClass || !objectClass) return false;
 		g_api.findAll = g_api.methodFromName(objectClass, "FindObjectsOfType", 2);
+		g_api.findByType = g_api.methodFromName(objectClass, "FindObjectsByType", 3);
+		g_api.getScene = g_api.methodFromName(g_api.gameObjectClass, "get_scene", 0);
 		g_api.getName = g_api.methodFromName(objectClass, "get_name", 0);
 		g_api.getActive = g_api.methodFromName(g_api.gameObjectClass, "get_activeInHierarchy", 0);
 		g_api.setActive = g_api.methodFromName(g_api.gameObjectClass, "SetActive", 1);
 		g_api.instanceId = g_api.methodFromName(g_api.gameObjectClass, "GetInstanceID", 0);
-		if (!g_api.findAll || !g_api.getName || !g_api.getActive || !g_api.setActive || !g_api.instanceId) return false;
+		if ((!g_api.findAll && !g_api.findByType) || !g_api.getName || !g_api.getActive || !g_api.setActive || !g_api.instanceId) return false;
 		g_cameraClass = g_api.classFromName(coreImage, "UnityEngine", "Camera");
 		g_transformClass = g_api.classFromName(coreImage, "UnityEngine", "Transform");
-		if (g_cameraClass && g_transformClass)
+		if (g_cameraClass)
 		{
 			g_cameraMain = g_api.methodFromName(g_cameraClass, "get_main", 0);
 			g_worldToScreen = g_api.methodFromName(g_cameraClass, "WorldToScreenPoint", 1);
 			g_pixelWidth = g_api.methodFromName(g_cameraClass, "get_pixelWidth", 0);
 			g_pixelHeight = g_api.methodFromName(g_cameraClass, "get_pixelHeight", 0);
+		}
+		if (g_transformClass)
+		{
 			g_getTransform = g_api.methodFromName(g_api.gameObjectClass, "get_transform", 0);
 			g_getPosition = g_api.methodFromName(g_transformClass, "get_position", 0);
-			g_childCount = g_api.methodFromName(g_transformClass, "get_childCount", 0);
 			g_parent = g_api.methodFromName(g_transformClass, "get_parent", 0);
-			g_getGameObject = g_api.methodFromName(g_transformClass, "get_gameObject", 0);
 		}
 		if (bundleImage)
 		{
@@ -256,9 +318,48 @@ namespace
 				canLoad && g_shaderType ? 1 : 0, g_loadFromFile, g_loadFromMemory, g_loadFromMemoryArgc2 ? 1 : 0,
 				g_byteClass, g_loadAsset, g_loadAllAssets);
 		}
+		if (void* component = g_api.classFromName(coreImage, "UnityEngine", "Component"))
+			g_getGameObject = g_api.methodFromName(component, "get_gameObject", 0);
 		g_api.gameObjectType = g_api.typeObject(g_api.classType(g_api.gameObjectClass));
+		auto resolveClass = [&](const char* image, const char* namespc, const char* name) -> void*
+		{
+			const auto found = images.find(image);
+			if (found != images.end())
+				if (void* klass = g_api.classFromName(found->second, namespc, name)) return klass;
+			void* match = nullptr;
+			for (const auto& [otherName, otherImage] : images)
+			{
+				if (otherName == image) continue;
+				void* klass = g_api.classFromName(otherImage, namespc, name);
+				if (!klass) continue;
+				if (match && match != klass) return nullptr;
+				match = klass;
+			}
+			return match;
+		};
+		g_api.environmentDeviceClass = resolveClass("campus-submodule.Runtime.dll", "Campus.Live.Equipment", "EnvironmentBase");
+		g_api.environmentDeviceType = g_api.environmentDeviceClass ? g_api.typeObject(g_api.classType(g_api.environmentDeviceClass)) : nullptr;
+		const auto fieldFromName = Resolve<fn_field_from_name>(module, "il2cpp_class_get_field_from_name");
+		g_api.sceneTypes.clear();
+		g_api.requiredSceneTypes = true;
+		for (const SceneComponent& component : sceneComponents)
+		{
+			void* klass = resolveClass(component.image, component.namespc, component.name);
+			void* type = klass ? g_api.typeObject(g_api.classType(klass)) : nullptr;
+			if (type) g_api.sceneTypes.emplace_back(&component, type);
+			else
+			{
+				if (component.required) g_api.requiredSceneTypes = false;
+				Log("[SRM] component unavailable: %s.%s required=%d", component.namespc, component.name, component.required);
+			}
+			if (component.equipmentReceiver && klass && fieldFromName)
+				g_api.equipmentList = fieldFromName(klass, "_equipments");
+		}
 		g_api.ready = g_api.gameObjectType != nullptr;
 		Log("[SRM] api ready=%d findAll=%p", g_api.ready ? 1 : 0, g_api.findAll);
+		Log("[SRM] scene component types=%zu/%zu equipment=%d", g_api.sceneTypes.size(),
+			std::size(sceneComponents), g_api.environmentDeviceType ? 1 : 0);
+		if (g_api.ready) LoadNameMap();
 		return g_api.ready;
 	}
 
@@ -284,42 +385,41 @@ namespace
 		return reinterpret_cast<GetActiveFn>(*reinterpret_cast<void**>(g_api.getActive))(object);
 	}
 
-	int GetChildCount(void* transform)
+	template <typename Result>
+	Result ReadObjectMethod(void* object, void* method)
 	{
-		if (!transform || !g_childCount) return 0;
-		typedef int (*ChildCountFn)(void*);
-		return reinterpret_cast<ChildCountFn>(*reinterpret_cast<void**>(g_childCount))(transform);
+		if (!object || !method) return {};
+		auto call = reinterpret_cast<Result (*)(void*, void*)>(*reinterpret_cast<void**>(method));
+		return call ? call(object, method) : Result{};
 	}
 
-	std::string GetParentName(void* go)
+	std::span<void*> ArrayObjects(void* array)
 	{
-		if (!go || !g_getTransform || !g_parent || !g_getGameObject) return {};
-		typedef void* (*GetTransformFn)(void*);
-		typedef void* (*ParentFn)(void*);
-		typedef void* (*GetGameObjectFn)(void*);
-		void* tr = reinterpret_cast<GetTransformFn>(*reinterpret_cast<void**>(g_getTransform))(go);
-		if (!tr) return {};
-		void* parent = reinterpret_cast<ParentFn>(*reinterpret_cast<void**>(g_parent))(tr);
-		if (!parent) return {};
-		void* parentGo = reinterpret_cast<GetGameObjectFn>(*reinterpret_cast<void**>(g_getGameObject))(parent);
-		return parentGo ? GetName(parentGo) : std::string();
+		if (!array) return {};
+		auto data = reinterpret_cast<void**>(static_cast<char*>(array) + 0x20);
+		return {data, g_api.arrayLength(array)};
 	}
 
-	int GetDepth(void* transform)
+	void* FindSceneObjects(void* type, bool preserveOrder = false)
 	{
-		if (!transform || !g_parent) return 0;
-		typedef void* (*ParentFn)(void*);
-		auto parentFn = reinterpret_cast<ParentFn>(*reinterpret_cast<void**>(g_parent));
-		int depth = 0;
-		void* current = transform;
-		while (depth < 32)
+		// DMM 2026-11-08 dump: Object.FindObjectsByType(Type, FindObjectsInactive, FindObjectsSortMode).
+		if (g_api.findByType)
 		{
-			void* parent = parentFn(current);
-			if (!parent) break;
-			current = parent;
-			++depth;
+			int includeInactive = 1;
+			int sortMode = preserveOrder ? 1 : 0;
+			void* args[] = {type, &includeInactive, &sortMode};
+			if (void* objects = Invoke(g_api.findByType, nullptr, args)) return objects;
 		}
-		return depth;
+		bool includeInactive = true;
+		void* args[] = {type, &includeInactive};
+		return Invoke(g_api.findAll, nullptr, args);
+	}
+
+	int GetSceneHandle(void* go)
+	{
+		// DMM 2026-11-08 dump: GameObject.get_scene returns Scene, a single Int32 handle.
+		struct Scene { int handle; };
+		return ReadObjectMethod<Scene>(go, g_api.getScene).handle;
 	}
 
 	int GetId(void* object)
@@ -616,16 +716,184 @@ namespace
 		return {"未识别", ""};
 	}
 
-	bool IsProtectedName(const std::string& name)
+	const char* SceneRoleCategory(SceneRole role)
 	{
-		if (name.rfind("mdl_chr_", 0) == 0) return true;
-		if (name.rfind("mdl_env_grp_", 0) == 0) return true;
-		std::string lower = name;
-		for (char& c : lower) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-		static const char* tokens[] = {"actor", "idol", "camera", "light", "stage", "spot", "rim"};
-		for (const char* token : tokens)
-			if (lower.find(token) != std::string::npos) return true;
-		return false;
+		switch (role)
+		{
+		case SceneRole::Actor: return "人物";
+		case SceneRole::Equipment: return "演出/设备";
+		case SceneRole::Stage: return "演出/舞台";
+		case SceneRole::Monitor: return "演出/舞台";
+		case SceneRole::Effect: return "特效";
+		case SceneRole::Audience: return "观众";
+		case SceneRole::Camera: return "相机";
+		case SceneRole::Light: return "光影";
+		case SceneRole::Live: return "演出/控制";
+		default: return nullptr;
+		}
+	}
+
+	struct NativeNode
+	{
+		SceneRole role = SceneRole::None;
+		bool listed = false;
+		bool protectedNode = false;
+	};
+
+	struct SceneComponents
+	{
+		std::unordered_map<void*, SceneRole> roots;
+		std::unordered_map<void*, SceneRole> groups;
+		std::unordered_map<void*, void*> parents;
+		std::unordered_map<void*, bool> stageRoots;
+		std::unordered_set<int> stageScenes;
+		std::unordered_set<int> liveScenes;
+		bool complete = false;
+
+		void* Parent(void* transform)
+		{
+			auto [entry, inserted] = parents.try_emplace(transform);
+			if (inserted) entry->second = ReadObjectMethod<void*>(transform, g_parent);
+			return entry->second;
+		}
+
+		void AddRoot(void* go, SceneRole role)
+		{
+			void* transform = ReadObjectMethod<void*>(go, g_getTransform);
+			if (!transform) { complete = false; return; }
+			roots.try_emplace(transform, role);
+			if (role == SceneRole::Stage) stageScenes.insert(GetSceneHandle(go));
+			if (role == SceneRole::Live) liveScenes.insert(GetSceneHandle(go));
+		}
+
+		bool AddRegisteredDevices(void* receiver)
+		{
+			if (!g_api.equipmentList || !g_api.fieldValueObject || !g_api.objectClass ||
+				!g_api.objectUnbox || !g_api.classAssignableFrom || !g_api.className || !g_api.environmentDeviceClass) return false;
+			void* list = g_api.fieldValueObject(g_api.equipmentList, receiver);
+			if (!list) return false;
+			void* klass = g_api.objectClass(list);
+			const char* className = klass ? g_api.className(klass) : nullptr;
+			if (!className || strcmp(className, "List`1") != 0) return false;
+			void* countMethod = g_api.methodFromName(klass, "get_Count", 0);
+			void* itemMethod = g_api.methodFromName(klass, "get_Item", 1);
+			if (!countMethod || !itemMethod) return false;
+			void* boxedCount = Invoke(countMethod, list, nullptr);
+			if (!boxedCount) return false;
+			const int count = *static_cast<int*>(g_api.objectUnbox(boxedCount));
+			for (int i = 0; i < count; ++i)
+			{
+				void* args[] = {&i};
+				bool succeeded = false;
+				void* device = Invoke(itemMethod, list, args, &succeeded);
+				if (!succeeded) return false;
+				if (!device) continue;
+				if (!g_api.classAssignableFrom(g_api.environmentDeviceClass, g_api.objectClass(device))) return false;
+				AddRoot(Invoke(g_getGameObject, device, nullptr), SceneRole::Equipment);
+			}
+			return true;
+		}
+
+		void AddChildDevices(const std::unordered_set<void*>& receiverTransforms)
+		{
+			if (receiverTransforms.empty()) return;
+			void* devices = g_api.environmentDeviceType ? FindSceneObjects(g_api.environmentDeviceType) : nullptr;
+			if (!devices) { complete = false; return; }
+			for (void* device : ArrayObjects(devices))
+			{
+				if (!device) continue;
+				void* go = Invoke(g_getGameObject, device, nullptr);
+				void* transform = ReadObjectMethod<void*>(go, g_getTransform);
+				if (!transform) { complete = false; continue; }
+				for (void* ancestor = transform; ancestor; ancestor = Parent(ancestor))
+				{
+					if (!receiverTransforms.contains(ancestor)) continue;
+					AddRoot(go, SceneRole::Equipment);
+					break;
+				}
+			}
+		}
+
+		void Scan()
+		{
+			if (!g_getTransform || !g_parent || !g_getGameObject) return;
+			complete = g_api.requiredSceneTypes;
+			std::unordered_set<void*> receiverTransforms;
+			for (const auto& [marker, type] : g_api.sceneTypes)
+			{
+				void* components = FindSceneObjects(type);
+				if (!components && marker->required) complete = false;
+				for (void* component : ArrayObjects(components))
+				{
+					if (!component) continue;
+					void* go = Invoke(g_getGameObject, component, nullptr);
+					if (!go) { complete = false; continue; }
+					AddRoot(go, marker->role);
+					if (marker->equipmentReceiver && !AddRegisteredDevices(component))
+						receiverTransforms.insert(ReadObjectMethod<void*>(go, g_getTransform));
+				}
+			}
+			AddChildDevices(receiverTransforms);
+			for (const auto& [transform, role] : roots)
+			{
+				for (void* parent = Parent(transform); parent; parent = Parent(parent))
+				{
+					auto [group, inserted] = groups.try_emplace(parent, role);
+					if (!inserted && group->second != role) group->second = SceneRole::Mixed;
+				}
+			}
+		}
+
+		NativeNode Describe(void* transform)
+		{
+			NativeNode node;
+			if (const auto root = roots.find(transform); root != roots.end())
+			{
+				node.role = root->second;
+				node.listed = true;
+				node.protectedNode = true;
+			}
+			if (const auto group = groups.find(transform); group != groups.end())
+			{
+				node.protectedNode = true;
+				if (node.role == SceneRole::None && group->second != SceneRole::Mixed)
+				{
+					node.role = group->second;
+					node.listed = true;
+				}
+			}
+			void* sceneRoot = transform;
+			for (void* parent = Parent(transform); parent; parent = Parent(parent))
+			{
+				sceneRoot = parent;
+				const auto root = roots.find(parent);
+				if (root == roots.end() || root->second == SceneRole::Live) continue;
+				if (node.role == SceneRole::None || (root->second == SceneRole::Equipment &&
+					(node.role == SceneRole::Light || node.role == SceneRole::Effect))) node.role = root->second;
+				if (root->second != SceneRole::Stage) node.protectedNode = true;
+			}
+			// The additive stage scene also contains sibling roots of CampusLiveEnvironment.
+			if (node.role == SceneRole::None && !stageScenes.empty() && sceneRoot)
+			{
+				auto [stage, inserted] = stageRoots.try_emplace(sceneRoot);
+				if (inserted)
+				{
+					const int scene = GetSceneHandle(ReadObjectMethod<void*>(sceneRoot, g_getGameObject));
+					stage->second = scene != 0 && stageScenes.contains(scene) && !liveScenes.contains(scene);
+				}
+				if (stage->second) node.role = SceneRole::Stage;
+			}
+			return node;
+		}
+	};
+
+	std::string BaseObjectName(const std::string& name)
+	{
+		const size_t variant = name.find(" Variant");
+		std::string base = name.substr(0, variant);
+		if (base.ends_with("(Clone)")) base.resize(base.size() - 7);
+		while (!base.empty() && base.back() == ' ') base.pop_back();
+		return base;
 	}
 
 	// ---------------------------------------------------------------- state
@@ -1192,8 +1460,6 @@ namespace
 	void RuntimeReady(void*)
 	{
 		Log("[SRM] runtime ready");
-		LoadNameMap();
-		InitializeApi();
 	}
 
 	void Tick(void*, float)
@@ -1203,54 +1469,68 @@ namespace
 		const auto now = std::chrono::steady_clock::now();
 		if (now - started < std::chrono::seconds(5)) return;
 
+		std::vector<int> requestIds;
+		bool requestActive = false;
+		{
+			std::lock_guard<std::mutex> lock(g_mutex);
+			requestIds.swap(g_requestIds);
+			requestActive = g_requestActive;
+		}
+
 		const ULONGLONG paint = g_lastPaint.load(std::memory_order_relaxed);
 		const bool panelVisible = (paint != 0 && (GetTickCount64() - paint) < 800) ||
 			g_webPanelVisible.load(std::memory_order_relaxed);
-		const bool scanDue = g_forceScan.exchange(false) ||
+		const bool scanDue = g_forceScan.exchange(false) || !requestIds.empty() ||
 			(panelVisible && now - g_lastScan >= std::chrono::milliseconds(1000));
 		if (scanDue)
 		{
 			g_lastScan = now;
-			typedef void* (*FindAllFn)(void*, bool);
-			void* methodPointer = g_api.findAll ? *reinterpret_cast<void**>(g_api.findAll) : nullptr;
-			if (!methodPointer) return;
-			void* array = reinterpret_cast<FindAllFn>(methodPointer)(g_api.gameObjectType, true);
-			if (!array) { Log("[SRM] FindObjectsOfType null"); return; }
-			const uintptr_t count = g_api.arrayLength(array);
-			void** raw = reinterpret_cast<void**>(static_cast<char*>(array) + 0x20);
+			SceneComponents components;
+			components.Scan();
+			void* array = FindSceneObjects(g_api.gameObjectType, true);
+			if (!array)
+			{
+				Log("[SRM] GameObject scan unavailable, discarded requests=%zu", requestIds.size());
+				std::lock_guard<std::mutex> lock(g_mutex);
+				g_items.clear();
+				g_objects.clear();
+				return;
+			}
 			std::vector<Item> snapshot;
 			std::vector<std::pair<int, void*>> objects;
-			for (uintptr_t i = 0; i < count; ++i)
+			const bool showAll = g_showAll.load(std::memory_order_relaxed);
+			size_t protectedCount = 0;
+			for (void* go : ArrayObjects(array))
 			{
-				void* go = raw[i];
 				if (!go) continue;
 				const std::string name = GetName(go);
 				if (name.empty()) continue;
 				const bool isModel = name.rfind("mdl_", 0) == 0;
 				const bool isLight = name.find("light") != std::string::npos || name.find("Light") != std::string::npos;
 				const bool inOriginalList = isModel || isLight;
-				if (!inOriginalList && !g_showAll.load(std::memory_order_relaxed)) continue;
+				const auto transform = ReadObjectMethod<void*>(go, g_getTransform);
+				const NativeNode native = components.Describe(transform);
+				auto mapped = g_nameMap.find(name);
+				if (mapped == g_nameMap.end()) mapped = g_nameMap.find(BaseObjectName(name));
+				if (!inOriginalList && !native.listed && mapped == g_nameMap.end() && !showAll) continue;
 				const int id = GetId(go);
 				if (!id) continue;
 				Item item;
 				item.id = id;
 				item.name = name;
-				std::string baseName = name;
-				const size_t variantSuffix = baseName.find(" Variant");
-				if (variantSuffix != std::string::npos) baseName.resize(variantSuffix);
-				auto mapped = g_nameMap.find(name);
-				if (mapped == g_nameMap.end() && baseName != name) mapped = g_nameMap.find(baseName);
-				if (inOriginalList)
+				if (const char* category = SceneRoleCategory(native.role))
+				{
+					item.category = category;
+					item.note = ModelLabel(name);
+				}
+				else if (inOriginalList)
 				{
 					item.category = CategoryOf(name);
 					item.note = ModelLabel(name);
-					if (mapped != g_nameMap.end() && !mapped->second.second.empty())
-						item.note = mapped->second.second;
 				}
 				else if (mapped != g_nameMap.end())
 				{
 					item.category = std::string("列表外/") + mapped->second.first;
-					item.note = mapped->second.second;
 				}
 				else
 				{
@@ -1258,42 +1538,32 @@ namespace
 					item.category = std::string("列表外/") + annotation.category;
 					item.note = annotation.label;
 				}
+				if (mapped != g_nameMap.end() && !mapped->second.second.empty()) item.note = mapped->second.second;
 				item.active = GetActive(go);
-				item.parent = GetParentName(go);
-				int depth = 0;
-				if (g_getTransform && g_parent)
-				{
-					typedef void* (*GetTransformFn)(void*);
-					void* tr = reinterpret_cast<GetTransformFn>(*reinterpret_cast<void**>(g_getTransform))(go);
-					depth = GetDepth(tr);
-				}
-				item.protectedNode = IsProtectedName(name) || depth <= 1 || !inOriginalList;
+				void* parent = components.Parent(transform);
+				item.parent = GetName(ReadObjectMethod<void*>(parent, g_getGameObject));
+				item.protectedNode = !components.complete || native.protectedNode || !parent ||
+					!components.Parent(parent) || (native.role == SceneRole::None && !inOriginalList);
+				if (item.protectedNode) ++protectedCount;
 				snapshot.push_back(std::move(item));
 				objects.emplace_back(id, go);
+			}
+			static size_t lastAnchorCount = static_cast<size_t>(-1);
+			static bool lastCoverage = false;
+			if (lastAnchorCount != components.roots.size() || lastCoverage != components.complete)
+			{
+				lastAnchorCount = components.roots.size();
+				lastCoverage = components.complete;
+				Log("[SRM] items=%zu protected=%zu nativeRoots=%zu componentCoverage=%s", snapshot.size(),
+					protectedCount, lastAnchorCount, lastCoverage ? "complete" : "partial");
 			}
 			{
 				std::lock_guard<std::mutex> lock(g_mutex);
 				g_items = std::move(snapshot);
 				g_objects = std::move(objects);
 			}
-			static bool itemsLogged = false;
-			if (!itemsLogged)
-			{
-				itemsLogged = true;
-				size_t protectedCount = 0;
-				for (const auto& item : g_items) if (item.protectedNode) ++protectedCount;
-				Log("[SRM] items=%zu protected=%zu", g_items.size(), protectedCount);
-			}
 		}
 
-		std::vector<int> requestIds;
-		bool requestActive = false;
-		{
-			std::lock_guard<std::mutex> lock(g_mutex);
-			requestIds = std::move(g_requestIds);
-			g_requestIds.clear();
-			requestActive = g_requestActive;
-		}
 		{
 			// Right mouse sweep: select the object nearest the cursor by instance id.
 			static POINT lastCursor{};

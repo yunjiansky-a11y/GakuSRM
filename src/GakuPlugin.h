@@ -4,6 +4,8 @@
 // See the applicable MIT license notice.
 
 #pragma once
+#ifndef GAKU_PLUGIN_H_INCLUDED
+#define GAKU_PLUGIN_H_INCLUDED
 /* GakuLoader plugin ABI v1.
    Fixed-size, C-compatible negotiation; no STL, no ownership transfer, no
    exceptions across the boundary. Service tables are requested by exact name
@@ -335,3 +337,4 @@ typedef GakuStatus (*FnGakuPlugin_Query)(uint32_t requestedAbi, uint32_t outputS
 #ifdef __cplusplus
 }
 #endif
+#endif // GAKU_PLUGIN_H_INCLUDED

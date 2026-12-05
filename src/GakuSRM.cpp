@@ -5,6 +5,8 @@
 #include "GakuPlugin.h"
 #include "GakuPluginMetadata.h"
 #include "GakuWebPanel.h"
+#include "GakuSRMResource.h"
+#include "GakuSRMAssets.h"
 #include "imgui.h"
 
 #include <windows.h>
@@ -62,12 +64,16 @@ namespace
 	using fn_class_type = void* (*)(void*);
 	using fn_type_object = void* (*)(void*);
 	using fn_array_length = uintptr_t (*)(void*);
+	using fn_string_new = void* (*)(const char*);
+	using fn_array_new = void* (*)(void*, uintptr_t);
 
 	struct Api
 	{
 		fn_class_from_name classFromName = nullptr;
 		fn_method_from_name methodFromName = nullptr;
 		fn_invoke invoke = nullptr;
+		fn_string_new stringNew = nullptr;
+		fn_array_new arrayNew = nullptr;
 		fn_class_type classType = nullptr;
 		fn_type_object typeObject = nullptr;
 		fn_array_length arrayLength = nullptr;
@@ -96,6 +102,19 @@ namespace
 	void* g_childCount = nullptr;
 	void* g_parent = nullptr;
 	void* g_getGameObject = nullptr;
+
+	void* g_assetBundleClass = nullptr;
+	void* g_shaderType = nullptr;
+	bool g_loadFromFileArgc3 = false;
+	void* g_loadFromFile = nullptr;
+	bool g_loadFromMemoryArgc2 = false;
+	void* g_loadFromMemory = nullptr;
+	void* g_byteClass = nullptr;
+	void* g_loadAsset = nullptr;
+	void* g_loadAllAssets = nullptr;
+	void* g_unloadBundle = nullptr;
+	std::mutex g_assetMutex;
+	std::unordered_map<std::string, void*> g_assetBundles;
 
 	std::set<int> g_selected;
 	std::mutex g_selectedMutex;
@@ -162,11 +181,14 @@ namespace
 		g_api.classFromName = Resolve<fn_class_from_name>(module, "il2cpp_class_from_name");
 		g_api.methodFromName = Resolve<fn_method_from_name>(module, "il2cpp_class_get_method_from_name");
 		g_api.invoke = Resolve<fn_invoke>(module, "il2cpp_runtime_invoke");
+		g_api.stringNew = Resolve<fn_string_new>(module, "il2cpp_string_new");
+		g_api.arrayNew = Resolve<fn_array_new>(module, "il2cpp_array_new");
 		g_api.classType = Resolve<fn_class_type>(module, "il2cpp_class_get_type");
 		g_api.typeObject = Resolve<fn_type_object>(module, "il2cpp_type_get_object");
 		g_api.arrayLength = Resolve<fn_array_length>(module, "il2cpp_array_length");
 		if (!domainGet || !domainAssemblies || !assemblyImage || !imageName || !g_api.classFromName ||
-			!g_api.methodFromName || !g_api.invoke || !g_api.classType || !g_api.typeObject || !g_api.arrayLength)
+			!g_api.methodFromName || !g_api.invoke || !g_api.stringNew || !g_api.classType ||
+			!g_api.typeObject || !g_api.arrayLength)
 			return false;
 		void* domain = domainGet();
 		if (!domain) return false;
@@ -174,12 +196,18 @@ namespace
 		void** assemblies = domainAssemblies(domain, &count);
 		if (!assemblies) return false;
 		void* coreImage = nullptr;
+		void* bundleImage = nullptr;
+		void* corlibImage = nullptr;
 		for (size_t i = 0; i < count; ++i)
 		{
 			if (!assemblies[i]) continue;
 			void* image = assemblyImage(assemblies[i]);
 			const char* name = image ? imageName(image) : nullptr;
-			if (name && strcmp(name, "UnityEngine.CoreModule.dll") == 0) { coreImage = image; break; }
+			if (!name) continue;
+			if (!coreImage && strcmp(name, "UnityEngine.CoreModule.dll") == 0) coreImage = image;
+			if (!bundleImage && strcmp(name, "UnityEngine.AssetBundleModule.dll") == 0) bundleImage = image;
+			if (!corlibImage && (strcmp(name, "System.Private.CoreLib.dll") == 0 || strcmp(name, "mscorlib.dll") == 0))
+				corlibImage = image;
 		}
 		if (!coreImage) return false;
 		g_api.gameObjectClass = g_api.classFromName(coreImage, "UnityEngine", "GameObject");
@@ -204,6 +232,29 @@ namespace
 			g_childCount = g_api.methodFromName(g_transformClass, "get_childCount", 0);
 			g_parent = g_api.methodFromName(g_transformClass, "get_parent", 0);
 			g_getGameObject = g_api.methodFromName(g_transformClass, "get_gameObject", 0);
+		}
+		if (bundleImage)
+		{
+			g_assetBundleClass = g_api.classFromName(bundleImage, "UnityEngine", "AssetBundle");
+			void* shaderClass = g_api.classFromName(coreImage, "UnityEngine", "Shader");
+			if (g_assetBundleClass && shaderClass)
+			{
+				g_loadFromFile = g_api.methodFromName(g_assetBundleClass, "LoadFromFile", 3);
+				g_loadFromFileArgc3 = g_loadFromFile != nullptr;
+				if (!g_loadFromFile) g_loadFromFile = g_api.methodFromName(g_assetBundleClass, "LoadFromFile", 1);
+				g_loadFromMemory = g_api.methodFromName(g_assetBundleClass, "LoadFromMemory", 2);
+				g_loadFromMemoryArgc2 = g_loadFromMemory != nullptr;
+				if (!g_loadFromMemory) g_loadFromMemory = g_api.methodFromName(g_assetBundleClass, "LoadFromMemory", 1);
+				if (corlibImage) g_byteClass = g_api.classFromName(corlibImage, "System", "Byte");
+				g_loadAsset = g_api.methodFromName(g_assetBundleClass, "LoadAsset", 2);
+				g_loadAllAssets = g_api.methodFromName(g_assetBundleClass, "LoadAllAssets", 1);
+				g_unloadBundle = g_api.methodFromName(g_assetBundleClass, "Unload", 1);
+				g_shaderType = g_api.typeObject(g_api.classType(shaderClass));
+			}
+			const bool canLoad = g_loadFromFile || (g_loadFromMemory && g_api.arrayNew && g_byteClass);
+			Log("[SRM] assets ready=%d loadFromFile=%p loadFromMemory=%p(argc2=%d) byteClass=%p loadAsset=%p loadAll=%p",
+				canLoad && g_shaderType ? 1 : 0, g_loadFromFile, g_loadFromMemory, g_loadFromMemoryArgc2 ? 1 : 0,
+				g_byteClass, g_loadAsset, g_loadAllAssets);
 		}
 		g_api.gameObjectType = g_api.typeObject(g_api.classType(g_api.gameObjectClass));
 		g_api.ready = g_api.gameObjectType != nullptr;
@@ -882,6 +933,213 @@ namespace
 		return GAKU_OK;
 	}
 
+
+	// ------------------------------------------------------ resource service
+	std::wstring g_resourceRoot;
+
+	bool SafeRelativePath(const std::string& relative)
+	{
+		if (relative.empty()) return false;
+		if (relative[0] == '/' || relative[0] == '\\' || relative[0] == ':') return false;
+		if (relative.find(':') != std::string::npos) return false;
+		size_t start = 0;
+		while (start <= relative.size())
+		{
+			const size_t slash = relative.find_first_of("/\\", start);
+			const std::string part = relative.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
+			if (part == "..") return false;
+			if (slash == std::string::npos) break;
+			start = slash + 1;
+		}
+		return true;
+	}
+
+	GakuStatus ResourceGetRootDir(void*, uint32_t capacityChars, wchar_t* path, uint32_t* requiredChars)
+	{
+		const uint32_t required = static_cast<uint32_t>(g_resourceRoot.size() + 1);
+		if (requiredChars) *requiredChars = required;
+		if (!path || capacityChars < required) return GAKU_E_SIZE;
+		memcpy(path, g_resourceRoot.c_str(), required * sizeof(wchar_t));
+		return GAKU_OK;
+	}
+
+	GakuStatus ResourceReadFile(void*, const char* relativePathUtf8, uint32_t capacityBytes,
+		uint8_t* data, uint32_t* requiredBytes)
+	{
+		if (!relativePathUtf8 || !SafeRelativePath(relativePathUtf8)) return GAKU_E_INVALID_ARGUMENT;
+		wchar_t relativeWide[1024]{};
+		const int wideLength = MultiByteToWideChar(CP_UTF8, 0, relativePathUtf8, -1, relativeWide, 1024);
+		if (wideLength <= 0) return GAKU_E_INVALID_ARGUMENT;
+		for (wchar_t& ch : relativeWide)
+			if (ch == L'/') ch = L'\\';
+		const std::wstring full = g_resourceRoot + L"\\" + relativeWide;
+		FILE* file = _wfopen(full.c_str(), L"rb");
+		if (!file) return GAKU_E_UNAVAILABLE;
+		fseek(file, 0, SEEK_END);
+		const long size = ftell(file);
+		fseek(file, 0, SEEK_SET);
+		if (size < 0) { fclose(file); return GAKU_E_UNAVAILABLE; }
+		const uint32_t required = static_cast<uint32_t>(size);
+		if (requiredBytes) *requiredBytes = required;
+		if (!data || capacityBytes < required) { fclose(file); return GAKU_E_SIZE; }
+		const size_t read = fread(data, 1, required, file);
+		fclose(file);
+		return read == required ? GAKU_OK : GAKU_E_UNAVAILABLE;
+	}
+
+
+	// --------------------------------------------------------- asset service
+	void* LoadBundleCached(const std::string& path)
+	{
+		{
+			std::lock_guard<std::mutex> lock(g_assetMutex);
+			const auto found = g_assetBundles.find(path);
+			if (found != g_assetBundles.end()) return found->second;
+		}
+		if (!g_api.stringNew) return nullptr;
+		void* bundle = nullptr;
+		try
+		{
+			if (g_loadFromFile)
+			{
+				void* managedPath = g_api.stringNew(path.c_str());
+				if (!managedPath) return nullptr;
+				// 统一走 il2cpp_runtime_invoke，避免手写原生签名的 ABI 差异
+				if (g_loadFromFileArgc3)
+				{
+					uint32_t crc = 0;
+					uint64_t offset = 0;
+					void* args[]{ managedPath, &crc, &offset };
+					bundle = Invoke(nullptr, g_loadFromFile, args);
+				}
+				else
+				{
+					void* args[]{ managedPath };
+					bundle = Invoke(nullptr, g_loadFromFile, args);
+				}
+			}
+			else if (g_loadFromMemory && g_api.arrayNew && g_byteClass)
+			{
+				// LoadFromFile is stripped in this build: read the bundle and call
+				// LoadFromMemory(byte[], uint crc). CRC 0 disables the check.
+				wchar_t widePath[MAX_PATH * 4]{};
+				if (MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, widePath, MAX_PATH * 4) > 0)
+				{
+					FILE* file = _wfopen(widePath, L"rb");
+					if (file)
+					{
+						fseek(file, 0, SEEK_END);
+						const long size = ftell(file);
+						fseek(file, 0, SEEK_SET);
+						if (size > 0 && size < (1 << 30))
+						{
+							std::vector<uint8_t> bytes(static_cast<size_t>(size));
+							const size_t read = fread(bytes.data(), 1, bytes.size(), file);
+							fclose(file);
+							file = nullptr;
+							if (read == bytes.size())
+							{
+								Log("[SRM] load: bytes=%zu arrayNew...", bytes.size());
+								void* array = g_api.arrayNew(g_byteClass, bytes.size());
+								Log("[SRM] load: array=%p", array);
+								if (array)
+								{
+									memcpy(static_cast<char*>(array) + 0x20, bytes.data(), bytes.size());
+									Log("[SRM] load: calling LoadFromMemory argc2=%d", g_loadFromMemoryArgc2 ? 1 : 0);
+									if (g_loadFromMemoryArgc2)
+									{
+										uint32_t crc = 0;
+										void* args[]{ array, &crc };
+										bundle = Invoke(nullptr, g_loadFromMemory, args);
+									}
+									else
+									{
+										void* args[]{ array };
+										bundle = Invoke(nullptr, g_loadFromMemory, args);
+									}
+									Log("[SRM] load: LoadFromMemory returned %p", bundle);
+								}
+							}
+						}
+						if (file) fclose(file);
+					}
+				}
+			}
+		}
+		catch (...)
+		{
+			return nullptr;
+		}
+		if (!bundle)
+		{
+			static std::set<std::string> logged;
+			if (logged.insert(path).second) Log("[SRM] load bundle failed: %s", path.c_str());
+			return nullptr;
+		}
+		{
+			std::lock_guard<std::mutex> lock(g_assetMutex);
+			g_assetBundles[path] = bundle;
+		}
+		Log("[SRM] bundle loaded: %s", path.c_str());
+		return bundle;
+	}
+
+	void* LoadShaderFromBundle(const char* bundlePathUtf8, const char* assetNameUtf8)
+	{
+		if (!bundlePathUtf8 || !*bundlePathUtf8) return nullptr;
+		if (!g_api.ready || !g_shaderType) return nullptr;
+		void* bundle = LoadBundleCached(bundlePathUtf8);
+		Log("[SRM] shader: bundle=%p", bundle);
+		if (!bundle) return nullptr;
+		try
+		{
+			if (assetNameUtf8 && *assetNameUtf8)
+			{
+				if (!g_loadAsset || !g_api.stringNew) return nullptr;
+				void* managedName = g_api.stringNew(assetNameUtf8);
+				if (!managedName) return nullptr;
+				void* args[]{ managedName, g_shaderType };
+				Log("[SRM] shader: LoadAsset('%s') ...", assetNameUtf8);
+				void* asset = Invoke(bundle, g_loadAsset, args);
+				Log("[SRM] shader: LoadAsset returned %p", asset);
+				return asset;
+			}
+			if (!g_loadAllAssets) return nullptr;
+			void* args[]{ g_shaderType };
+			void* array = Invoke(bundle, g_loadAllAssets, args);
+			if (!array || !g_api.arrayLength || g_api.arrayLength(array) == 0) return nullptr;
+			return *reinterpret_cast<void**>(static_cast<char*>(array) + 0x20);
+		}
+		catch (...)
+		{
+			Log("[SRM] load shader failed");
+			return nullptr;
+		}
+	}
+
+	void ReleaseBundle(const char* bundlePathUtf8)
+	{
+		if (!bundlePathUtf8) return;
+		void* bundle = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(g_assetMutex);
+			const auto found = g_assetBundles.find(bundlePathUtf8);
+			if (found == g_assetBundles.end()) return;
+			bundle = found->second;
+			g_assetBundles.erase(found);
+		}
+		if (bundle && g_unloadBundle)
+		{
+			try
+			{
+				bool unloadAll = false;
+				void* args[]{ &unloadAll };
+				Invoke(bundle, g_unloadBundle, args);
+			}
+			catch (...) {}
+		}
+	}
+
 	// -------------------------------------------------------------- callbacks
 	GakuStatus Activate(const GakuHostApi* host, void** pluginState)
 	{
@@ -897,6 +1155,7 @@ namespace
 			const size_t slash = dir.find_last_of(L"\\/");
 			if (slash != std::wstring::npos) dir.resize(slash + 1);
 			g_webAssetsDir = dir + L"GakuSRM.UI";
+			g_resourceRoot = g_webAssetsDir;
 		}
 		if (host && host->queryService)
 		{
@@ -913,6 +1172,12 @@ namespace
 			static GakuWebPanelServiceV1 webPanel{GAKU_WEB_PANEL_VERSION, sizeof(GakuWebPanelServiceV1), nullptr,
 				WebGetAssets, WebOnShow, WebOnHide, WebOnTick, WebSetSink, WebHandleMessage, WebOnShutdown};
 			host->registerService(host->hostContext, "gakusrm.web-panel/v1", sizeof(webPanel), &webPanel);
+			GakuSrmResourceServiceV1 resource{GAKU_SRM_RESOURCE_ABI_VERSION, sizeof(GakuSrmResourceServiceV1), nullptr,
+				ResourceGetRootDir, ResourceReadFile};
+			host->registerService(host->hostContext, GAKU_SRM_RESOURCE_SERVICE, sizeof(resource), &resource);
+			GakuSrmAssetApiV1 assets{GAKU_SRM_ASSET_API_VERSION, sizeof(GakuSrmAssetApiV1),
+				LoadShaderFromBundle, ReleaseBundle};
+			host->registerService(host->hostContext, GAKU_SRM_ASSET_SERVICE, sizeof(assets), &assets);
 		}
 		if (host && host->queryService)
 		{
@@ -1335,7 +1600,7 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
 	if (!output) return GAKU_E_INVALID_ARGUMENT;
 	if (outputSize < sizeof(GakuPluginDescriptor)) return GAKU_E_SIZE;
 	const GakuPluginDescriptor descriptor{GAKU_ABI_VERSION, sizeof(GakuPluginDescriptor),
-		"gakusrm", "GakuSRM", "0.3.0",
+		"gakusrm", "GakuSRM", "0.3.3",
 		Activate, RuntimeReady, Tick, nullptr, DesktopUi, Shutdown};
 	*output = descriptor;
 	return GAKU_OK;

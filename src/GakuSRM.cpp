@@ -169,6 +169,8 @@ namespace
 		return result;
 	}
 
+	namespace Picker { void Bind(void*, HMODULE); }
+
 	bool InitializeApi()
 	{
 		if (g_api.ready) return true;
@@ -256,6 +258,7 @@ namespace
 				canLoad && g_shaderType ? 1 : 0, g_loadFromFile, g_loadFromMemory, g_loadFromMemoryArgc2 ? 1 : 0,
 				g_byteClass, g_loadAsset, g_loadAllAssets);
 		}
+		Picker::Bind(coreImage,module);
 		g_api.gameObjectType = g_api.typeObject(g_api.classType(g_api.gameObjectClass));
 		g_api.ready = g_api.gameObjectType != nullptr;
 		Log("[SRM] api ready=%d findAll=%p", g_api.ready ? 1 : 0, g_api.findAll);
@@ -666,6 +669,8 @@ namespace
 	bool g_motionPanelReady = false;
 	const GakuHostApi* g_host = nullptr;
 
+#include "InstancePicker.inl"
+
 	std::string JsonEscape(const std::string& value)
 	{
 		std::string out;
@@ -883,7 +888,8 @@ namespace
 				items += '}';
 			}
 			items += ']';
-			payload = "{\"items\":" + items + "}";
+			std::lock_guard<std::mutex> guard(Picker::statusMutex);
+			payload = "{\"items\":" + items + ",\"pickStatus\":\"" + JsonEscape(Picker::status) + "\"}";
 		}
 		else if (method == "scene.hide" || method == "scene.show")
 		{
@@ -1206,7 +1212,8 @@ namespace
 		const ULONGLONG paint = g_lastPaint.load(std::memory_order_relaxed);
 		const bool panelVisible = (paint != 0 && (GetTickCount64() - paint) < 800) ||
 			g_webPanelVisible.load(std::memory_order_relaxed);
-		const bool scanDue = g_forceScan.exchange(false) ||
+		const auto pickInput = Picker::Poll();
+		const bool scanDue = g_forceScan.exchange(false) || pickInput.action != Picker::None ||
 			(panelVisible && now - g_lastScan >= std::chrono::milliseconds(1000));
 		if (scanDue)
 		{
@@ -1271,6 +1278,8 @@ namespace
 				snapshot.push_back(std::move(item));
 				objects.emplace_back(id, go);
 			}
+			Picker::Run(pickInput, snapshot, objects);
+			for (auto& item : snapshot) Picker::Mark(item);
 			{
 				std::lock_guard<std::mutex> lock(g_mutex);
 				g_items = std::move(snapshot);
@@ -1312,7 +1321,7 @@ namespace
 					cursor.y >= origin.y && cursor.y <= origin.y + client.bottom;
 			}
 			const bool rightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-			if (inside && rightDown && g_cameraMain && g_worldToScreen && g_getTransform && g_getPosition)
+			if (!pickInput.ctrl && inside && rightDown && g_cameraMain && g_worldToScreen && g_getTransform && g_getPosition)
 			{
 				const int moved = hasLast ? abs(cursor.x - lastCursor.x) + abs(cursor.y - lastCursor.y) : 100;
 				if (moved > 2)
@@ -1416,6 +1425,11 @@ namespace
 		}
 		static char filter[128]{};
 		ImGui::TextDisabled("场景模型管理  共 %zu 个对象", items.size());
+		ImGui::TextWrapped("Ctrl + 右键点选 / J 换候选 / H 显隐 / U 恢复点选隐藏项（均按住 Ctrl）");
+		{
+			std::lock_guard<std::mutex> guard(Picker::statusMutex);
+			if (!Picker::status.empty()) ImGui::TextWrapped("%s", Picker::status.c_str());
+		}
 		ImGui::SetNextItemWidth(220.0f);
 		ImGui::InputTextWithHint("##smm_filter", "搜索名称", filter, sizeof(filter));
 		ImGui::SameLine();
@@ -1574,7 +1588,7 @@ namespace
 		GAKU_METADATA_ABI_VERSION, sizeof(GakuPluginMetadataV1),
 		"yunjiansky-a11y", 1, 0, kMaintainers,
 		"", "stable",
-		"场景模型管理：命名分类、搜索、隐藏/恢复、右键滑动选择",
+		"场景模型管理：命名分类、搜索、隐藏/恢复、Ctrl+右键点选、Ctrl+H 显隐、Ctrl+U 恢复",
 		2, 0, kSummaries,
 		"https://github.com/yunjiansky-a11y/GakuSRM",
 		"https://github.com/yunjiansky-a11y/GakuSRM/releases",
@@ -1600,7 +1614,7 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
 	if (!output) return GAKU_E_INVALID_ARGUMENT;
 	if (outputSize < sizeof(GakuPluginDescriptor)) return GAKU_E_SIZE;
 	const GakuPluginDescriptor descriptor{GAKU_ABI_VERSION, sizeof(GakuPluginDescriptor),
-		"gakusrm", "GakuSRM", "0.3.3",
+		"gakusrm", "GakuSRM", "0.3.4-preview.1",
 		Activate, RuntimeReady, Tick, nullptr, DesktopUi, Shutdown};
 	*output = descriptor;
 	return GAKU_OK;

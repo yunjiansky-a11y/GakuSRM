@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GakuSRM · 实例分割</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d1420;color:#e9f0fa;font:15px/1.6 system-ui,sans-serif}
+main{max-width:1500px;margin:auto;padding:24px}h1{font-size:21px;margin:0}h1 b{color:#62e4cc}
+header,nav{display:flex;gap:12px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}
+button,label{color:inherit;background:#233349;border:1px solid #425879;border-radius:8px;font:inherit;cursor:pointer;padding:7px 14px}
+label{background:#65e6cb;color:#082622;font-weight:600}button:disabled{opacity:.45;cursor:default}
+p,small{color:#abbdd6}section{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:18px}
+article,aside{border-radius:12px;border:1px solid #293b51;background:#121e2d;overflow:hidden}
+article{display:grid;align-content:center;min-height:320px;text-align:center}canvas{width:100%;cursor:crosshair;image-rendering:pixelated}
+aside{padding:14px}#list{max-height:55vh;overflow:auto}#list button{display:block;width:100%;margin:4px 0;text-align:left;overflow-wrap:anywhere}
+#list [aria-pressed=true]{border-color:#62e4cc;background:#1a4044}
+i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:9px}
+input[type=search]{font:inherit;color:inherit;background:#0d1420;padding:8px;width:100%;border:1px solid #425879;border-radius:6px}
+#info{overflow-wrap:anywhere;white-space:pre-wrap}nav{margin:16px 0}output{color:#62e4cc}
+@media(max-width:800px){section{grid-template-columns:1fr}}
+</style>
+<main>
+<header><h1><b>GakuSRM</b>　实例分割</h1><label>打开分割目录<input type=file webkitdirectory multiple hidden></label></header>
+<p id="status">选择 GakuSRM-Masks 下的一个时间目录，或将 objects.json 和 ids.i32 一起拖入窗口。文件只在本地读取。</p>
+<section>
+<article><canvas hidden></canvas><small id="empty">载入后点击色块查看对应实体</small></article>
+<aside><input type=search placeholder="搜索名称、父节点或 ID"><p id="info">尚未选中实体</p><div id="list"></div></aside>
+</section>
+<nav><button id="reset" disabled>显示全部</button><button id="save" disabled>保存单个透明遮罩 PNG</button><output></output></nav>
+<small>黑色表示未分配像素。透明遮罩只包含白色轮廓内部的可见区域，不含游戏贴图。</small>
+</main>
+<script>
+const $=s=>document.querySelector(s),canvas=$('canvas'),ctx=canvas.getContext('2d')
+let ids,objects,source,pick=0,version=0
+function list(){
+ const q=$('[type=search]').value.toLowerCase(),area=$('#list')
+ area.replaceChildren()
+ for(const o of objects?.values()||[]){
+  if(!o.pixels||![o.id,o.name,o.label,o.parent].join(' ').toLowerCase().includes(q))continue
+  const b=document.createElement('button'),dot=document.createElement('i')
+  dot.style.backgroundColor=o.colour;b.append(dot,document.createTextNode((o.label||o.name)+'  #'+o.id))
+  b.setAttribute('aria-pressed',o.id===pick);b.onclick=()=>choose(o.id);area.append(b)
+ }
+}
+function choose(id){
+ const o=objects.get(id);pick=o?id:0
+ $('#save').disabled=!pick;$('#reset').disabled=!pick
+ $('#info').textContent=o?[o.name+'  #'+id,o.parent,o.type,o.pixels+' 像素'].join('\n'):'点击色块或右侧列表选择实体'
+ ctx.putImageData(source,0,0)
+ if(pick){
+  const im=ctx.createImageData(canvas.width,canvas.height)
+  for(let i=0;i<ids.length;i++)if(ids[i]===pick)im.data.fill(255,4*i,4*i+4)
+  ctx.fillStyle='#000b';ctx.fillRect(0,0,canvas.width,canvas.height)
+  const tmp=document.createElement('canvas');tmp.width=canvas.width;tmp.height=canvas.height
+  tmp.getContext('2d').putImageData(im,0,0);ctx.drawImage(tmp,0,0)
+  $('#save').onclick=()=>tmp.toBlob(blob=>{
+   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='Renderer_'+id+'.png';a.click()
+   setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+  })
+ }else $('#save').onclick=null
+ list()
+}
+async function load(files){
+ const token=++version
+ try{
+  const file=name=>{const a=[...files].filter(f=>f.name===name);if(a.length!==1)throw Error('请选择单个时间目录中的 objects.json 和 ids.i32');return a[0]}
+  const meta=file('objects.json'),bin=file('ids.i32')
+  if(meta.size>16777216)throw Error('清单过大')
+  const doc=JSON.parse(await meta.text()),{width:w,height:h}=doc
+  if(![w,h].every(n=>Number.isInteger(n)&&n>0&&n<=8192)||w*h>8847360||bin.size!==w*h*4)throw Error('尺寸与 ID 文件不匹配')
+  const a=new Int32Array(await bin.arrayBuffer()),map=new Map(doc.objects.map(o=>[o.id,o]))
+  if(token!==version)return
+  const im=ctx.createImageData(w,h),counts=new Map()
+  for(const o of map.values())o.rgb=parseInt(o.colour.slice(1),16)
+  for(let i=0;i<a.length;i++){
+   const id=a[i],rgb=id?map.get(id).rgb:0
+   if(id)counts.set(id,(counts.get(id)||0)+1)
+   im.data[i*4]=rgb>>16;im.data[i*4+1]=(rgb>>8)&255;im.data[i*4+2]=rgb&255;im.data[i*4+3]=255
+  }
+  for(const o of map.values())if((counts.get(o.id)||0)!==o.pixels)throw Error('像素计数不匹配')
+  ids=a;objects=map;source=im;canvas.width=w;canvas.height=h;canvas.hidden=false;$('#empty').hidden=true
+  $('#status').textContent=w+' × '+h+'　'+doc.backend+'　可见 '+counts.size+' 项　跳过 '+doc.objects.filter(o=>o.skipped).length+' 项'
+  $('[type=search]').value='';$('output').textContent='';choose(0)
+ }catch(e){if(token===version)$('#status').textContent='加载失败，'+e.message}
+}
+function hit(e){
+ const r=canvas.getBoundingClientRect(),x=Math.floor((e.clientX-r.left)*canvas.width/r.width),y=Math.floor((e.clientY-r.top)*canvas.height/r.height)
+ return ids[y*canvas.width+x]||0
+}
+canvas.onmousemove=e=>{const o=objects.get(hit(e));$('output').textContent=o?o.name+'  #'+o.id:'未分配'}
+canvas.onclick=e=>choose(hit(e));$('#reset').onclick=()=>choose(0)
+$('[type=search]').oninput=list
+$('[type=file]').onchange=e=>load(e.target.files)
+window.ondragover=e=>e.preventDefault()
+window.ondrop=e=>{e.preventDefault();load(e.dataTransfer.files)}
+</script>
+</html>

@@ -10,6 +10,13 @@
 #include "imgui.h"
 
 #include <windows.h>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <memory>
+#include <optional>
+#include <d3d11.h>
+#include <d3dcompiler.h>
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
@@ -17,7 +24,8 @@
 #include <map>
 #include <set>
 #include <algorithm>
-#include <set>
+#include <utility>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -114,7 +122,7 @@ namespace
 	void* g_loadAllAssets = nullptr;
 	void* g_unloadBundle = nullptr;
 	std::mutex g_assetMutex;
-	std::unordered_map<std::string, void*> g_assetBundles;
+
 
 	std::set<int> g_selected;
 	std::mutex g_selectedMutex;
@@ -158,18 +166,32 @@ namespace
 	template <typename T>
 	T Resolve(HMODULE module, const char* name) { return reinterpret_cast<T>(GetProcAddress(module, name)); }
 
-	void* Invoke(void* target, void* method, void** args)
+	void* Invoke(void* target, void* method, void** args, bool* succeeded=nullptr)
 	{
-		if (!method) return nullptr;
-		void* exception = nullptr;
+        if(succeeded)*succeeded=false;
+		if (!method || !g_api.invoke) return nullptr;
+        static bool first=true;
+        const bool trace=std::exchange(first,false);
+        if(trace) Log("[SRM] first invoke begin method=%p target=%p",method,target);
+        void* exception = nullptr;
 		void* result = nullptr;
-		try { result = g_api.invoke(target, method, args, &exception); }
+		// Callers use (target, method), IL2CPP requires (MethodInfo*, object).
+        try { result = g_api.invoke(method, target, args, &exception); }
 		catch (...) { Log("[SRM] native exception"); return nullptr; }
-		if (exception) { Log("[SRM] managed exception"); return nullptr; }
+		if(trace) Log("[SRM] first invoke returned exception=%p",exception);
+        if (exception) {
+            static ULONGLONG nextLog{};
+            auto time=GetTickCount64();
+            if(time>=nextLog){Log("[SRM] managed exception method=%p",method);nextLog=time+2000;}
+            return nullptr;
+        }
+        if(succeeded)*succeeded=true;
 		return result;
 	}
 
-	namespace Picker { void Bind(void*, HMODULE); }
+	#include "Managed.inl"
+    std::unordered_map<std::string, Root> g_assetBundles;
+	namespace Picker { void Bind(void*, HMODULE, void*, void*, void*); }
 
 	bool InitializeApi()
 	{
@@ -200,13 +222,16 @@ namespace
 		void* coreImage = nullptr;
 		void* bundleImage = nullptr;
 		void* corlibImage = nullptr;
+        void* uiImage = nullptr;void* uguiImage=nullptr;
 		for (size_t i = 0; i < count; ++i)
 		{
 			if (!assemblies[i]) continue;
 			void* image = assemblyImage(assemblies[i]);
 			const char* name = image ? imageName(image) : nullptr;
 			if (!name) continue;
-			if (!coreImage && strcmp(name, "UnityEngine.CoreModule.dll") == 0) coreImage = image;
+			if (!uguiImage && strcmp(name,"UnityEngine.UI.dll")==0) uguiImage=image;
+            if (!uiImage && strcmp(name,"UnityEngine.UIModule.dll")==0) uiImage=image;
+            if (!coreImage && strcmp(name, "UnityEngine.CoreModule.dll") == 0) coreImage = image;
 			if (!bundleImage && strcmp(name, "UnityEngine.AssetBundleModule.dll") == 0) bundleImage = image;
 			if (!corlibImage && (strcmp(name, "System.Private.CoreLib.dll") == 0 || strcmp(name, "mscorlib.dll") == 0))
 				corlibImage = image;
@@ -215,18 +240,26 @@ namespace
 		g_api.gameObjectClass = g_api.classFromName(coreImage, "UnityEngine", "GameObject");
 		void* objectClass = g_api.classFromName(coreImage, "UnityEngine", "Object");
 		if (!g_api.gameObjectClass || !objectClass) return false;
-		g_api.findAll = g_api.methodFromName(objectClass, "FindObjectsOfType", 2);
-		g_api.getName = g_api.methodFromName(objectClass, "get_name", 0);
+		unboxValue=Resolve<decltype(unboxValue)>(module,"il2cpp_object_unbox");
+        objectClassOf=Resolve<decltype(objectClassOf)>(module,"il2cpp_object_get_class");
+        classNameOf=Resolve<decltype(classNameOf)>(module,"il2cpp_class_get_name");
+        aliveMethod=g_api.methodFromName(objectClass,"op_Implicit",1);
+        if(!unboxValue) return false;
+        findById=Exact(module,objectClass,"FindObjectFromInstanceID",{"Int32"});
+        Log("[SRM] preview.20 method-first invoke, no GCHandle, lookup=%p",findById);
+        g_api.findAll=Exact(module,objectClass,"FindObjectsOfType",{"Type","Boolean"});
+        if (!g_api.findAll) g_api.findAll=g_api.methodFromName(objectClass,"FindObjectsOfType",2);
+        g_api.getName = g_api.methodFromName(objectClass, "get_name", 0);
 		g_api.getActive = g_api.methodFromName(g_api.gameObjectClass, "get_activeInHierarchy", 0);
 		g_api.setActive = g_api.methodFromName(g_api.gameObjectClass, "SetActive", 1);
-		g_api.instanceId = g_api.methodFromName(g_api.gameObjectClass, "GetInstanceID", 0);
+		g_api.instanceId = g_api.methodFromName(objectClass, "GetInstanceID", 0);
 		if (!g_api.findAll || !g_api.getName || !g_api.getActive || !g_api.setActive || !g_api.instanceId) return false;
 		g_cameraClass = g_api.classFromName(coreImage, "UnityEngine", "Camera");
 		g_transformClass = g_api.classFromName(coreImage, "UnityEngine", "Transform");
 		if (g_cameraClass && g_transformClass)
 		{
 			g_cameraMain = g_api.methodFromName(g_cameraClass, "get_main", 0);
-			g_worldToScreen = g_api.methodFromName(g_cameraClass, "WorldToScreenPoint", 1);
+			g_worldToScreen = Exact(module,g_cameraClass,"WorldToScreenPoint",{"Vector3"});
 			g_pixelWidth = g_api.methodFromName(g_cameraClass, "get_pixelWidth", 0);
 			g_pixelHeight = g_api.methodFromName(g_cameraClass, "get_pixelHeight", 0);
 			g_getTransform = g_api.methodFromName(g_api.gameObjectClass, "get_transform", 0);
@@ -258,7 +291,7 @@ namespace
 				canLoad && g_shaderType ? 1 : 0, g_loadFromFile, g_loadFromMemory, g_loadFromMemoryArgc2 ? 1 : 0,
 				g_byteClass, g_loadAsset, g_loadAllAssets);
 		}
-		Picker::Bind(coreImage,module);
+		Picker::Bind(coreImage,module,uiImage,corlibImage,uguiImage);
 		g_api.gameObjectType = g_api.typeObject(g_api.classType(g_api.gameObjectClass));
 		g_api.ready = g_api.gameObjectType != nullptr;
 		Log("[SRM] api ready=%d findAll=%p", g_api.ready ? 1 : 0, g_api.findAll);
@@ -268,8 +301,7 @@ namespace
 	std::string GetName(void* object)
 	{
 		if (!object || !g_api.getName) return {};
-		typedef void* (*GetNameFn)(void*);
-		void* result = reinterpret_cast<GetNameFn>(*reinterpret_cast<void**>(g_api.getName))(object);
+		void* result=Invoke(object,g_api.getName,nullptr);
 		if (!result) return {};
 		const int length = *reinterpret_cast<int*>(static_cast<char*>(result) + 0x10);
 		const wchar_t* chars = reinterpret_cast<const wchar_t*>(static_cast<char*>(result) + 0x14);
@@ -283,63 +315,33 @@ namespace
 	bool GetActive(void* object)
 	{
 		if (!object || !g_api.getActive) return false;
-		typedef bool (*GetActiveFn)(void*);
-		return reinterpret_cast<GetActiveFn>(*reinterpret_cast<void**>(g_api.getActive))(object);
-	}
+		bool active=false;
+        return Value(object,g_api.getActive,active) && active;
+    }
+    std::string GetParentName(void* go)
+    {
+        auto t=Invoke(go,g_getTransform,nullptr);
+        auto parent=t ? Invoke(t,g_parent,nullptr):nullptr;
+        return parent ? GetName(parent):std::string{};
+    }
+    int GetDepth(void* tr)
+    {
+        int d=0;
+        while(tr && d<32 && (tr=Invoke(tr,g_parent,nullptr))) ++d;
+        return d;
+    }
+    int GetId(void* obj)
+    {
+        int id=0;
+        return obj && Value(obj,g_api.instanceId,id) ? id:0;
+    }
+    void SetActive(void* obj,bool active)
+    {
+        void* args[]={&active};
+        if(obj) Invoke(obj,g_api.setActive,args);
+    }
 
-	int GetChildCount(void* transform)
-	{
-		if (!transform || !g_childCount) return 0;
-		typedef int (*ChildCountFn)(void*);
-		return reinterpret_cast<ChildCountFn>(*reinterpret_cast<void**>(g_childCount))(transform);
-	}
-
-	std::string GetParentName(void* go)
-	{
-		if (!go || !g_getTransform || !g_parent || !g_getGameObject) return {};
-		typedef void* (*GetTransformFn)(void*);
-		typedef void* (*ParentFn)(void*);
-		typedef void* (*GetGameObjectFn)(void*);
-		void* tr = reinterpret_cast<GetTransformFn>(*reinterpret_cast<void**>(g_getTransform))(go);
-		if (!tr) return {};
-		void* parent = reinterpret_cast<ParentFn>(*reinterpret_cast<void**>(g_parent))(tr);
-		if (!parent) return {};
-		void* parentGo = reinterpret_cast<GetGameObjectFn>(*reinterpret_cast<void**>(g_getGameObject))(parent);
-		return parentGo ? GetName(parentGo) : std::string();
-	}
-
-	int GetDepth(void* transform)
-	{
-		if (!transform || !g_parent) return 0;
-		typedef void* (*ParentFn)(void*);
-		auto parentFn = reinterpret_cast<ParentFn>(*reinterpret_cast<void**>(g_parent));
-		int depth = 0;
-		void* current = transform;
-		while (depth < 32)
-		{
-			void* parent = parentFn(current);
-			if (!parent) break;
-			current = parent;
-			++depth;
-		}
-		return depth;
-	}
-
-	int GetId(void* object)
-	{
-		if (!object || !g_api.instanceId) return 0;
-		typedef int (*GetIdFn)(void*);
-		return reinterpret_cast<GetIdFn>(*reinterpret_cast<void**>(g_api.instanceId))(object);
-	}
-
-	void SetActive(void* object, bool active)
-	{
-		if (!object || !g_api.setActive) return;
-		typedef void (*SetActiveFn)(void*, bool);
-		reinterpret_cast<SetActiveFn>(*reinterpret_cast<void**>(g_api.setActive))(object, active);
-	}
-
-	// -------------------------------------------------------------- classify
+    // -------------------------------------------------------------- classify
 	std::string PropLabel(const std::string& prop)
 	{
 		if (prop == "binder") return "文件夹";
@@ -645,7 +647,7 @@ namespace
 
 	std::mutex g_mutex;
 	std::vector<Item> g_items;
-	std::vector<std::pair<int, void*>> g_objects;
+	std::vector<std::pair<int, Root>> g_objects;
 	std::vector<int> g_requestIds;
 	bool g_requestActive = false;
 	std::atomic<bool> g_forceScan{false};
@@ -864,9 +866,15 @@ namespace
 		bool ok = true;
 		std::string message;
 
-		if (method == "scene.list")
+		if (method == "picker.state") payload=Picker::State();
+        else if (method == "picker.command") {
+            auto cmd=JsonString(request,"action");
+
+            // Enqueue only when the host actually receives the response.
+            message=cmd;
+        }
+        else if (method == "scene.list")
 		{
-			g_forceScan.store(true, std::memory_order_relaxed);
 			std::vector<Item> copy;
 			{
 				std::lock_guard<std::mutex> lock(g_mutex);
@@ -935,7 +943,8 @@ namespace
 		response += payload + '}';
 		if (requiredBytes) *requiredBytes = static_cast<uint32_t>(response.size() + 1);
 		if (!responseJson || responseCapacity < response.size() + 1) return GAKU_E_SIZE;
-		memcpy(responseJson, response.c_str(), response.size() + 1);
+		if(method=="picker.command") Picker::Queue(message,(int)JsonInt(request,"target"));
+        memcpy(responseJson, response.c_str(), response.size() + 1);
 		return GAKU_OK;
 	}
 
@@ -1000,7 +1009,11 @@ namespace
 		{
 			std::lock_guard<std::mutex> lock(g_assetMutex);
 			const auto found = g_assetBundles.find(path);
-			if (found != g_assetBundles.end()) return found->second;
+			if (found != g_assetBundles.end()) {
+                if(auto obj=found->second.get()) return obj;
+                if(!findById) return nullptr;
+                g_assetBundles.erase(found);
+            }
 		}
 		if (!g_api.stringNew) return nullptr;
 		void* bundle = nullptr;
@@ -1084,7 +1097,7 @@ namespace
 		}
 		{
 			std::lock_guard<std::mutex> lock(g_assetMutex);
-			g_assetBundles[path] = bundle;
+			g_assetBundles.try_emplace(path,bundle);
 		}
 		Log("[SRM] bundle loaded: %s", path.c_str());
 		return bundle;
@@ -1092,9 +1105,10 @@ namespace
 
 	void* LoadShaderFromBundle(const char* bundlePathUtf8, const char* assetNameUtf8)
 	{
-		if (!bundlePathUtf8 || !*bundlePathUtf8) return nullptr;
+		if (GetCurrentThreadId()!=unityThread || !bundlePathUtf8 || !*bundlePathUtf8) return nullptr;
 		if (!g_api.ready || !g_shaderType) return nullptr;
-		void* bundle = LoadBundleCached(bundlePathUtf8);
+		Log("[SRM] shader request begin");
+        void* bundle = LoadBundleCached(bundlePathUtf8);
 		Log("[SRM] shader: bundle=%p", bundle);
 		if (!bundle) return nullptr;
 		try
@@ -1125,13 +1139,13 @@ namespace
 
 	void ReleaseBundle(const char* bundlePathUtf8)
 	{
-		if (!bundlePathUtf8) return;
+		if (GetCurrentThreadId()!=unityThread || !bundlePathUtf8) return;
 		void* bundle = nullptr;
 		{
 			std::lock_guard<std::mutex> lock(g_assetMutex);
 			const auto found = g_assetBundles.find(bundlePathUtf8);
 			if (found == g_assetBundles.end()) return;
-			bundle = found->second;
+			bundle = found->second.get();
 			g_assetBundles.erase(found);
 		}
 		if (bundle && g_unloadBundle)
@@ -1150,7 +1164,11 @@ namespace
 	GakuStatus Activate(const GakuHostApi* host, void** pluginState)
 	{
 		if (pluginState) *pluginState = nullptr;
-		g_host = host;
+		if(!host || host->abiVersion!=GAKU_ABI_VERSION || host->structSize<sizeof(GakuHostApi)) return GAKU_E_VERSION;
+        static GakuHostApi hostCopy{};
+        hostCopy=*host;
+        g_host=&hostCopy;
+        Picker::PickerKeys::Start();
 		{
 			wchar_t modulePath[MAX_PATH]{};
 			HMODULE self = nullptr;
@@ -1178,10 +1196,10 @@ namespace
 			static GakuWebPanelServiceV1 webPanel{GAKU_WEB_PANEL_VERSION, sizeof(GakuWebPanelServiceV1), nullptr,
 				WebGetAssets, WebOnShow, WebOnHide, WebOnTick, WebSetSink, WebHandleMessage, WebOnShutdown};
 			host->registerService(host->hostContext, "gakusrm.web-panel/v1", sizeof(webPanel), &webPanel);
-			GakuSrmResourceServiceV1 resource{GAKU_SRM_RESOURCE_ABI_VERSION, sizeof(GakuSrmResourceServiceV1), nullptr,
+			static GakuSrmResourceServiceV1 resource{GAKU_SRM_RESOURCE_ABI_VERSION, sizeof(GakuSrmResourceServiceV1), nullptr,
 				ResourceGetRootDir, ResourceReadFile};
 			host->registerService(host->hostContext, GAKU_SRM_RESOURCE_SERVICE, sizeof(resource), &resource);
-			GakuSrmAssetApiV1 assets{GAKU_SRM_ASSET_API_VERSION, sizeof(GakuSrmAssetApiV1),
+			static GakuSrmAssetApiV1 assets{GAKU_SRM_ASSET_API_VERSION, sizeof(GakuSrmAssetApiV1),
 				LoadShaderFromBundle, ReleaseBundle};
 			host->registerService(host->hostContext, GAKU_SRM_ASSET_SERVICE, sizeof(assets), &assets);
 		}
@@ -1198,41 +1216,57 @@ namespace
 	void RuntimeReady(void*)
 	{
 		Log("[SRM] runtime ready");
-		LoadNameMap();
-		InitializeApi();
+
 	}
 
 	void Tick(void*, float)
 	{
-		if (!InitializeApi()) return;
+		unityThread=GetCurrentThreadId();
+        static const bool loaded=(LoadNameMap(),true);
+        (void)loaded;
+        static ULONGLONG retry{};
+        if(!g_api.ready && (GetTickCount64()<retry || !InitializeApi())) {
+            if(GetTickCount64()>=retry){ retry=GetTickCount64()+3000; Log("[SRM] waiting for required IL2CPP exports or metadata"); }
+            return;
+        }
 		static const auto started = std::chrono::steady_clock::now();
 		const auto now = std::chrono::steady_clock::now();
 		if (now - started < std::chrono::seconds(5)) return;
+        FrameObjects frame;
+        static bool entered=false,passed=false;
+        if(!std::exchange(entered,true)) Log("[SRM] 5s gate passed");
 
 		const ULONGLONG paint = g_lastPaint.load(std::memory_order_relaxed);
 		const bool panelVisible = (paint != 0 && (GetTickCount64() - paint) < 800) ||
 			g_webPanelVisible.load(std::memory_order_relaxed);
-		const auto pickInput = Picker::Poll();
-		const bool scanDue = g_forceScan.exchange(false) || pickInput.action != Picker::None ||
-			(panelVisible && now - g_lastScan >= std::chrono::milliseconds(1000));
+		Picker::Run();
+        bool needObjects=false;
+        if(!findById) {
+            std::lock_guard lock(g_mutex);
+            needObjects=!g_requestIds.empty();
+        }
+        const bool scanDue = g_forceScan.exchange(false) || needObjects ||
+            (panelVisible && now - g_lastScan >= std::chrono::milliseconds(1000));
 		if (scanDue)
 		{
 			g_lastScan = now;
-			typedef void* (*FindAllFn)(void*, bool);
-			void* methodPointer = g_api.findAll ? *reinterpret_cast<void**>(g_api.findAll) : nullptr;
-			if (!methodPointer) return;
-			void* array = reinterpret_cast<FindAllFn>(methodPointer)(g_api.gameObjectType, true);
-			if (!array) { Log("[SRM] FindObjectsOfType null"); return; }
+            static bool firstScan=true;
+            if(firstScan) Log("[SRM] scene scan begin visible=%d",int(panelVisible));
+            bool inactive=true;
+            void* args[]={g_api.gameObjectType,&inactive};
+            void* array=Invoke(nullptr,g_api.findAll,args);
+            if (!array) { Log("[SRM] FindObjectsOfType null"); return; }
 			const uintptr_t count = g_api.arrayLength(array);
+            if(firstScan) Log("[SRM] scene array count=%zu",size_t(count));
 			void** raw = reinterpret_cast<void**>(static_cast<char*>(array) + 0x20);
 			std::vector<Item> snapshot;
-			std::vector<std::pair<int, void*>> objects;
+			std::vector<std::pair<int, Root>> objects;
 			for (uintptr_t i = 0; i < count; ++i)
 			{
 				void* go = raw[i];
 				if (!go) continue;
 				const std::string name = GetName(go);
-				if (name.empty()) continue;
+				if (name.empty() || name=="GakuSRM.CanvasOutline" || name=="GakuSRM.OutlineChild" || name=="GakuSRM.WorldContour") continue;
 				const bool isModel = name.rfind("mdl_", 0) == 0;
 				const bool isLight = name.find("light") != std::string::npos || name.find("Light") != std::string::npos;
 				const bool inOriginalList = isModel || isLight;
@@ -1270,25 +1304,21 @@ namespace
 				int depth = 0;
 				if (g_getTransform && g_parent)
 				{
-					typedef void* (*GetTransformFn)(void*);
-					void* tr = reinterpret_cast<GetTransformFn>(*reinterpret_cast<void**>(g_getTransform))(go);
-					depth = GetDepth(tr);
+					void* tr=Invoke(go,g_getTransform,nullptr);
+                    depth = GetDepth(tr);
 				}
 				item.protectedNode = IsProtectedName(name) || depth <= 1 || !inOriginalList;
 				snapshot.push_back(std::move(item));
-				objects.emplace_back(id, go);
+				objects.emplace_back(id, Root(go,id));
 			}
-			Picker::Run(pickInput, snapshot, objects);
-			for (auto& item : snapshot) Picker::Mark(item);
 			{
 				std::lock_guard<std::mutex> lock(g_mutex);
 				g_items = std::move(snapshot);
 				g_objects = std::move(objects);
 			}
-			static bool itemsLogged = false;
-			if (!itemsLogged)
+			if (firstScan)
 			{
-				itemsLogged = true;
+				firstScan = false;
 				size_t protectedCount = 0;
 				for (const auto& item : g_items) if (item.protectedNode) ++protectedCount;
 				Log("[SRM] items=%zu protected=%zu", g_items.size(), protectedCount);
@@ -1321,34 +1351,23 @@ namespace
 					cursor.y >= origin.y && cursor.y <= origin.y + client.bottom;
 			}
 			const bool rightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-			if (!pickInput.ctrl && inside && rightDown && g_cameraMain && g_worldToScreen && g_getTransform && g_getPosition)
-			{
-				const int moved = hasLast ? abs(cursor.x - lastCursor.x) + abs(cursor.y - lastCursor.y) : 100;
-				if (moved > 2)
-				{
-					hasLast = true;
-					lastCursor = cursor;
-					std::vector<std::pair<int, void*>> sweepObjects;
-					{
-						std::lock_guard<std::mutex> lock(g_mutex);
-						sweepObjects = g_objects;
-					}
-					typedef void* (*MainFn)();
-					typedef Vec3 (*W2SFn)(void*, Vec3);
-					typedef void* (*GetTransformFn)(void*);
-					typedef Vec3 (*GetPositionFn)(void*);
-					void* camera = reinterpret_cast<MainFn>(*reinterpret_cast<void**>(g_cameraMain))();
-					if (camera)
-					{
-						double best = 1e9;
+			if (!Picker::mode && !(GetAsyncKeyState(VK_CONTROL)&0x8000) && Picker::GameWindow() && inside && rightDown && panelVisible && g_worldToScreen)
+            {
+                const int moved=hasLast ? abs(cursor.x-lastCursor.x)+abs(cursor.y-lastCursor.y):100;
+                if(moved>2) {
+                    hasLast=true;
+                    lastCursor=cursor;
+                    if(void* camera=Invoke(nullptr,g_cameraMain,nullptr)) {
+                        double best = 1e9;
 						int bestId = 0;
-						for (const auto& entry : sweepObjects)
-						{
-							void* transform = reinterpret_cast<GetTransformFn>(*reinterpret_cast<void**>(g_getTransform))(entry.second);
-							if (!transform) continue;
-							const Vec3 world = reinterpret_cast<GetPositionFn>(*reinterpret_cast<void**>(g_getPosition))(transform);
-							const Vec3 screen = reinterpret_cast<W2SFn>(*reinterpret_cast<void**>(g_worldToScreen))(camera, world);
-							if (screen.z <= 0.0f) continue;
+						for (auto& entry:g_objects) {
+                            auto obj=entry.second.get();
+                            if(!obj) continue;
+                            auto tr=Invoke(obj,g_getTransform,nullptr);
+                            Vec3 world{},screen{};
+                            void* args[]={&world};
+                            if(!tr || !Value(tr,g_getPosition,world) || !Value(camera,g_worldToScreen,screen,args)) continue;
+                            if (screen.z <= 0.0f) continue;
 							const int sx = origin.x + static_cast<int>(screen.x);
 							const int sy = origin.y + static_cast<int>(client.bottom - screen.y);
 							const double dx = sx - cursor.x, dy = sy - cursor.y;
@@ -1368,13 +1387,12 @@ namespace
 				hasLast = false;
 			}
 		}
-		if (requestIds.empty()) return;
-		std::vector<std::pair<int, void*>> objects;
-		{
-			std::lock_guard<std::mutex> lock(g_mutex);
-			objects = g_objects;
-		}
-		for (int id : requestIds)
+		if(!passed && now-started>=std::chrono::seconds(15)){
+            passed=true;
+            Log("[SRM] tick alive 15s preview.20");
+        }
+        if (requestIds.empty()) return;
+        for (int id : requestIds)
 		{
 			bool protectedNode = false;
 			{
@@ -1386,10 +1404,12 @@ namespace
 				Log("[SRM] protected skip id=%d", id);
 				continue;
 			}
-			for (const auto& entry : objects)
+			for (const auto& entry : g_objects)
 			{
 				if (entry.first != id) continue;
-				SetActive(entry.second, requestActive);
+				auto obj=entry.second.get();
+                if(!obj || GetId(obj)!=id) continue;
+                SetActive(obj,requestActive);
 				{
 					std::lock_guard<std::mutex> lock(g_mutex);
 					for (auto& item : g_items)
@@ -1425,13 +1445,14 @@ namespace
 		}
 		static char filter[128]{};
 		ImGui::TextDisabled("场景模型管理  共 %zu 个对象", items.size());
-		ImGui::TextWrapped("Ctrl + 右键点选 / J 换候选 / H 显隐 / U 恢复点选隐藏项（均按住 Ctrl）");
+		ImGui::TextWrapped("Ctrl + 右键点选 / J 换候选 / H 显隐 / 8 恢复点选隐藏项 / 9 游戏内描边（均按住 Ctrl） / Delete 隐藏选中");
 		{
 			std::lock_guard<std::mutex> guard(Picker::statusMutex);
 			if (!Picker::status.empty()) ImGui::TextWrapped("%s", Picker::status.c_str());
 		}
 		ImGui::SetNextItemWidth(220.0f);
 		ImGui::InputTextWithHint("##smm_filter", "搜索名称", filter, sizeof(filter));
+		if (ImGui::IsItemActive() || ImGui::GetIO().WantTextInput) Picker::textInputUntil.store(GetTickCount64()+250);
 		ImGui::SameLine();
 		if (ImGui::Button("刷新")) g_forceScan.store(true);
 		ImGui::SameLine();
@@ -1574,7 +1595,7 @@ namespace
 		ImGui::SetCurrentContext(previous);
 	}
 
-	void Shutdown(void*) {}
+	void Shutdown(void*) { FrameObjects frame; Picker::Stop(); g_objects.clear(); g_assetBundles.clear(); }
 }
 
 namespace
@@ -1587,8 +1608,8 @@ namespace
 	const GakuPluginMetadataV1 kMetadata = {
 		GAKU_METADATA_ABI_VERSION, sizeof(GakuPluginMetadataV1),
 		"yunjiansky-a11y", 1, 0, kMaintainers,
-		"", "stable",
-		"场景模型管理：命名分类、搜索、隐藏/恢复、Ctrl+右键点选、Ctrl+H 显隐、Ctrl+U 恢复",
+		"", "preview",
+		"场景模型管理：命名分类、搜索、隐藏/恢复、Ctrl+右键点选、Ctrl+H 显隐、Ctrl+8 恢复",
 		2, 0, kSummaries,
 		"https://github.com/yunjiansky-a11y/GakuSRM",
 		"https://github.com/yunjiansky-a11y/GakuSRM/releases",
@@ -1614,7 +1635,7 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
 	if (!output) return GAKU_E_INVALID_ARGUMENT;
 	if (outputSize < sizeof(GakuPluginDescriptor)) return GAKU_E_SIZE;
 	const GakuPluginDescriptor descriptor{GAKU_ABI_VERSION, sizeof(GakuPluginDescriptor),
-		"gakusrm", "GakuSRM", "0.3.4-preview.1",
+		"gakusrm", "GakuSRM", "0.3.4-preview.20",
 		Activate, RuntimeReady, Tick, nullptr, DesktopUi, Shutdown};
 	*output = descriptor;
 	return GAKU_OK;

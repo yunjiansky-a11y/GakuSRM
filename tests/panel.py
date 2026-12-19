@@ -11,18 +11,25 @@ with sync_playwright() as p:
     page.route('https://gakusmm.local/**',lambda route:route.fulfill(path=ui/route.request.url.split('local/')[1].split('?')[0]))
     page.add_init_script("""window.chrome=window.chrome||{};
     const w=window.chrome.webview=new EventTarget();
-    let filter=0,gpuPick=false,saveToken=0,mode=false, hidden=false, gameLine=true;
+    let tree=[],layout=false,handleMode=0,filter=0,gpuPick=false,saveToken=0,mode=false, hidden=false, gameLine=true;
     window.historyLog=[];window.chosenId=0;
     w.postMessage=q=>{
       historyLog.push(q.method);
       if(q.method==='picker.command'){
         if(q.params.action==='filter')filter=q.params.target;
         if(q.params.action==='gpuPick')gpuPick=!!q.params.target;
-        if(q.params.action==='savePaths')saveToken=q.params.target;
+        if(q.params.action==='tree')tree=[[3,0,'root'],[-5,3,'chair']];
+        if(q.params.action==='handles')handleMode=q.params.target;
+        if(q.params.action==='savePaths'||q.params.action==='saveLayout'){
+          layout=q.params.action==='saveLayout';saveToken=q.params.target;
+        }
+        if(q.params.action==='propBegin'||q.params.action==='propEnd'){
+          (window.gestures??=[]).push(q.params.action);return
+        }
         if(q.params.action==='gameLine')gameLine=true;
         if(q.params.action==='windowLine')gameLine=false;
         if(q.params.action==='worldLine')gameLine=true;
-        window.lineMode=gameLine;window.lastAction=q.params.action;
+        window.lineMode=gameLine;window.lastAction=q.params.action;window.lastTarget=q.params.target;
         if(q.params.action==='viewport')window.viewportChanged=true;
         if(q.params.action==='segment')window.exported=true;
         if(q.params.action==='candidate')window.chosenId=q.params.target;
@@ -30,7 +37,7 @@ with sync_playwright() as p:
         if(q.params.action==='hide')hidden=true;
         if(q.params.action==='one'&&q.params.target===-5)hidden=false;
       }
-      const result=q.method==='picker.state'?{mode,gameLine,filter,gpuPick,saveToken,paths:'6162,',lineInfo:gameLine?'3D':'Win32',items:[{id:-5,name:'<img src=x>',label:'道具',parent:'舞台',type:'MeshRenderer',selected:true,hidden,visible:!hidden},{id:-42,name:'stage',candidate:true,rank:1,visible:true}]}:{items:[]};
+      const result=q.method==='picker.state'?{tree,mode,gameLine,filter,gpuPick,saveToken,handleMode,paths:layout?'L1;-1;6162:H,':'6162,',lineInfo:gameLine?'3D':'Win32',transform:{id:-5,values:[[0,0,0],[0,0,0],[1,1,1]]},items:[{id:-5,name:'<img src=x>',label:'道具',parent:'舞台',type:'MeshRenderer',selected:true,hidden,visible:!hidden},{id:-42,name:'stage',candidate:true,rank:1,visible:true}]}:{items:[]};
       setTimeout(()=>w.dispatchEvent(new MessageEvent('message',{data:{v:1,type:'response',id:q.id,ok:true,result}})),5);
     }""")
     page.goto('https://gakusmm.local/index.html')
@@ -66,6 +73,56 @@ with sync_playwright() as p:
     assert page.locator('#open').is_visible()
     page.locator('#srm-picker-tab').click()
     assert page.locator('aside.full').is_visible()
+    page.locator('#studio summary').click()
+    page.locator('#backdrop').click()
+    assert page.evaluate('[lastAction,lastTarget]')==['backdrop',65280]
+    page.locator('#photoModel').click()
+    assert page.evaluate('[lastAction,lastTarget]')==['photoModel',-5]
+    page.locator('#propTools summary').click()
+    for i in range(3):
+        page.locator('#operation').select_option(str(i))
+        z=page.locator('#axes input').last
+        z.click()
+        z.fill('2.125')
+        page.wait_for_timeout(350)
+        z.press('Enter')
+        assert page.evaluate('[lastAction,lastTarget]')==['prop'+str(i)+'2=2.125000',-5]
+        z.click();z.fill('7');z.press('Escape')
+        assert page.evaluate('lastAction')=='prop'+str(i)+'2=2.125000'
+    x=page.locator('#axes input').first
+    box=x.bounding_box()
+    page.mouse.move(box['x']+5,box['y']+6);page.mouse.down()
+    page.mouse.move(box['x']+35,box['y']+6,steps=5);page.mouse.up()
+    assert page.evaluate('[lastAction,lastTarget]')==['prop20=1.300000',-5]
+    assert page.evaluate('gestures')==['propBegin','propEnd']
+    page.locator('#handles').check()
+    assert page.evaluate('[lastAction,lastTarget]')==['handles',3]
+    page.locator('#operation').select_option('0')
+    assert page.evaluate('[lastAction,lastTarget]')==['handles',1]
+    page.locator('#handles').uncheck()
+    page.locator('#duplicate').click()
+    assert page.evaluate('[lastAction,lastTarget]')==['duplicate',-5]
+    page.locator('#space').select_option('1')
+    assert page.evaluate('[lastAction,lastTarget]')==['world',1]
+    page.locator('#snap').select_option('0.25')
+    assert page.evaluate('[lastAction,lastTarget]')==['step0',250]
+    page.locator('#nudge button').last.click()
+    assert page.evaluate('lastAction')=='nudge02+'
+    page.locator('#hierarchy > summary').click()
+    page.locator('#branchList details summary button').click(timeout=3000)
+    assert page.evaluate('[lastAction,lastTarget]')==['branch',3]
+    print('PASS duplicate, coordinate mode, snap, group offset and hierarchy')
+    page.locator('#layouts summary').click()
+    page.locator('#layoutSlot').select_option('2')
+    page.locator('#saveLayout').click()
+    page.get_by_text('布局 2 已保存',exact=True).wait_for(timeout=3500)
+    page.wait_for_timeout(200)
+    page.locator('#loadLayout').click()
+    assert page.evaluate('lastAction')=='layout:L1;-1;6162:H,'
+    print('PASS gesture boundaries, handle mode, layout slot persistence')
+    page.locator('#resetOne').click()
+    assert page.evaluate('[lastAction,lastTarget]')==['resetProps',-5]
+    print('PASS photography and transform commands')
     page.locator('#gpuPick').check()
     page.locator('#filter').select_option('1')
     page.locator('#selectFiltered').click(timeout=2500)

@@ -1,0 +1,42 @@
+name: Studio preview
+on:
+  push:
+    branches: [feature/studio-preview27]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - shell: msys2 {0}
+        run: |
+          set -e
+          mkdir -p dist
+          g++ -std=c++20 -O2 -shared -static -Iinclude -Isrc -Ideps/imgui -o dist/GakuSRM.dll src/GakuSRM.cpp deps/imgui/imgui{,_draw,_widgets,_tables}.cpp -lkernel32 -luser32 -lgdi32 -lcomctl32 -lole32 -loleaut32
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GakuSRM-studio-win64
+          path: |
+            dist/GakuSRM.dll
+            ui/
+            install.ps1
+            verify-game.ps1
+            docs/preview27.md
+            LICENSE
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 tests/core.py
+          g++ -std=c++20 tests/studio.cpp -o /tmp/studio && /tmp/studio
+          node --check ui/picker.js

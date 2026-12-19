@@ -24,9 +24,9 @@ if ($RestoreFrom) {
     if ($html -notmatch '(?i)</body>') {throw '无法识别 UI 入口，已停止'}
     if ($html -notmatch 'data-gakusrm-picker') {
         if(Test-Path -LiteralPath $script){throw '已有其他 picker.js，已停止以保护文件'}
-        $html=$html -replace '(?i)</body>','<script data-gakusrm-picker src="./picker.js?v=03420" defer></script></body>'
+        $html=$html -replace '(?i)</body>','<script data-gakusrm-picker src="./picker.js?v=03426" defer></script></body>'
     } else {
-        $html=$html -replace 'data-gakusrm-picker src="\./picker\.js\?v=[0-9]+"','data-gakusrm-picker src="./picker.js?v=03420"'
+        $html=$html -replace 'data-gakusrm-picker src="\./picker\.js\?v=[0-9]+"','data-gakusrm-picker src="./picker.js?v=03426"'
     }
 }
 $lock=[IO.File]::Open($target,'Open','ReadWrite','None')

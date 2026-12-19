@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile,subprocess
 base=Path(__file__).resolve().parents[1]
 s=(base/'src/InstancePicker.inl').read_text()
+s=s.replace('#include "EditHistory.inl"',(base/'src/EditHistory.inl').read_text())
 s=s[:s.index('    HWND GameWindow()')]+'}\n'
 s=s[:s.index('    void *coreModule')]+s[s.index('    template<class F>'):]
 mock=r'''
@@ -315,3 +316,4 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(mock+s+test)
     subprocess.run(['g++','-std=c++20','-O1','-fsanitize=undefined',path,'-o',path.with_suffix('')],check=True)
     subprocess.run([path.with_suffix('')],check=True)
+

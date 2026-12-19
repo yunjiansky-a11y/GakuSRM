@@ -2,6 +2,7 @@
 // Independent IL2CPP scene scan (FindObjectsOfType(Type, includeInactive)),
 // naming-rule based folder tree, hide/restore via GameObject.SetActive.
 
+#include <charconv>
 #include "GakuPlugin.h"
 #include "GakuPluginMetadata.h"
 #include "GakuWebPanel.h"
@@ -246,7 +247,7 @@ namespace
         aliveMethod=g_api.methodFromName(objectClass,"op_Implicit",1);
         if(!unboxValue) return false;
         findById=Exact(module,objectClass,"FindObjectFromInstanceID",{"Int32"});
-        Log("[SRM] preview.20 method-first invoke, no GCHandle, lookup=%p",findById);
+        Log("[SRM] preview.26 method-first invoke, no GCHandle, lookup=%p",findById);
         g_api.findAll=Exact(module,objectClass,"FindObjectsOfType",{"Type","Boolean"});
         if (!g_api.findAll) g_api.findAll=g_api.methodFromName(objectClass,"FindObjectsOfType",2);
         g_api.getName = g_api.methodFromName(objectClass, "get_name", 0);
@@ -1266,7 +1267,7 @@ namespace
 				void* go = raw[i];
 				if (!go) continue;
 				const std::string name = GetName(go);
-				if (name.empty() || name=="GakuSRM.CanvasOutline" || name=="GakuSRM.OutlineChild" || name=="GakuSRM.WorldContour") continue;
+				if (name.empty() || name=="GakuSRM.CanvasOutline" || name=="GakuSRM.OutlineChild" || name=="GakuSRM.WorldContour" || name.starts_with("GakuSRM.Copy_")) continue;
 				const bool isModel = name.rfind("mdl_", 0) == 0;
 				const bool isLight = name.find("light") != std::string::npos || name.find("Light") != std::string::npos;
 				const bool inOriginalList = isModel || isLight;
@@ -1389,7 +1390,7 @@ namespace
 		}
 		if(!passed && now-started>=std::chrono::seconds(15)){
             passed=true;
-            Log("[SRM] tick alive 15s preview.20");
+            Log("[SRM] tick alive 15s preview.26");
         }
         if (requestIds.empty()) return;
         for (int id : requestIds)
@@ -1635,8 +1636,9 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
 	if (!output) return GAKU_E_INVALID_ARGUMENT;
 	if (outputSize < sizeof(GakuPluginDescriptor)) return GAKU_E_SIZE;
 	const GakuPluginDescriptor descriptor{GAKU_ABI_VERSION, sizeof(GakuPluginDescriptor),
-		"gakusrm", "GakuSRM", "0.3.4-preview.20",
+		"gakusrm", "GakuSRM", "0.3.4-preview.26",
 		Activate, RuntimeReady, Tick, nullptr, DesktopUi, Shutdown};
 	*output = descriptor;
 	return GAKU_OK;
 }
+

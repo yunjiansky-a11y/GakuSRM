@@ -335,7 +335,7 @@ namespace Picker
             Update(e,r,mask);
             if(!fresh && !selected.contains(id) && !e.hidden&&!e.locked) return;
             e.name=GetName(go);
-            if(e.name=="GakuSRM.WorldContour"){live.erase(id);return;}
+            if(e.name=="GakuSRM.WorldContour"||e.name=="GakuSRM.Backdrop"){live.erase(id);return;}
             e.parent=GetParentName(go);
             e.blocked=IsProtectedName(e.name) || IsProtectedName(e.parent);
             auto m=g_nameMap.find(e.name);
@@ -681,6 +681,9 @@ namespace Picker
 #include "PhotoStudio.inl"
 #include "WorldOutline.inl"
 #include "Copies.inl"
+#define GAKU_EDITOR27
+#include "Editor.inl"
+#include "Backdrop.inl"
 #include "Arrange.inl"
 #include "Layout.inl"
 #include "Handles.inl"
@@ -721,6 +724,7 @@ namespace Picker
     void Run() {
         struct PresentOnExit { ~PresentOnExit(){Overlay::Pump();} } pump;
         Studio::Poll();
+        if(Board::camera&&Board::camera->get()!=Invoke(nullptr,g_cameraMain,nullptr))Board::Clear();
         auto now=GetTickCount64();
         std::vector<std::pair<std::string,int>> work;
         {std::lock_guard lock(bridge);work.swap(queue);}
@@ -729,7 +733,16 @@ namespace Picker
         try {Seg::Poll(win);}catch(...){Seg::Cancel("分割中止，无法分配资源");}
         bool ctrl=down(VK_CONTROL),add=down(VK_SHIFT);
         static unsigned last{};
-        unsigned keys=down(VK_RBUTTON)|(down('J')<<1)|(down('H')<<2)|PickerKeys::Legacy(down)|(down(VK_DELETE)<<4)|(down('K')<<5)|(down('L')<<6)|(down('Z')<<8)|(down('Y')<<9)|(down('0')<<10)|(down('D')<<11);
+        static std::string bindings="JHKLZY0D";
+        std::erase_if(work,[](auto& entry){
+            if(!entry.first.starts_with("keys:"))return false;
+            auto s=entry.first.substr(5);
+            if(s.size()==8&&s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ01234567-")==std::string::npos)
+                bindings=s;
+            return true;
+        });
+        auto key=[&](int i){return bindings[i]!='-'&&down(bindings[i]);};
+        unsigned keys=down(VK_RBUTTON)|(key(0)<<1)|(key(1)<<2)|PickerKeys::Legacy(down)|(down(VK_DELETE)<<4)|(key(2)<<5)|(key(3)<<6)|(key(4)<<8)|(key(5)<<9)|(key(6)<<10)|(key(7)<<11);
         unsigned pressed=keys&~last;last=keys;
         if(win && ctrl && !down(VK_MENU)) {
             if((pressed&3840)&&!drag&&!(keys&1)&&now>=textInputUntil.load()&&!down(VK_LWIN)&&!down(VK_RWIN)){
@@ -750,6 +763,8 @@ namespace Picker
         PixelPick::Poll(!win||!work.empty()||drag||(pressed&17));
         std::erase_if(work,[](auto& item){
             auto& cmd=item.first;
+            if(Board::Handle(cmd,item.second)){if(!cmd.starts_with("rgba:"))Publish();return true;}
+            if(cmd=="restore"||cmd=="backdrop"||cmd=="resetBackdrop")Board::Clear();
             if(cmd=="world"){worldSpace=item.second!=0;Publish();return true;}
             if(cmd.size()==5&&cmd.starts_with("step")&&cmd[4]>='0'&&cmd[4]<='2'){
                 int k=cmd[4]-'0';
@@ -879,6 +894,7 @@ namespace Picker
             if(refresh&&backgroundOn)Studio::RefreshBackground(view.mask);
             if(firstAction){Log("[Pick] scan returned %zu renderers",entities.size());firstAction=false;}
             for(auto& [cmd,target]:work){
+                if(Editor::Handle(cmd))continue;
                 if(cmd=="duplicate"){Copies::Duplicate(target,view.mask);continue;}
                 if(cmd=="dropCopy"){Copies::Remove(target);continue;}
                 if(cmd=="tree"){Arrange::Tree();continue;}
@@ -982,6 +998,7 @@ namespace Picker
     void Stop() {
         PickerKeys::Stop();
         PixelPick::Stop();
+        Board::Clear();Editor::Clear();
         Studio::Stop();
         Seg::preparing=false;
         if(Seg::job.valid())Seg::job.wait();

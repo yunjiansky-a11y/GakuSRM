@@ -247,7 +247,7 @@ namespace
         aliveMethod=g_api.methodFromName(objectClass,"op_Implicit",1);
         if(!unboxValue) return false;
         findById=Exact(module,objectClass,"FindObjectFromInstanceID",{"Int32"});
-        Log("[SRM] preview.26 method-first invoke, no GCHandle, lookup=%p",findById);
+        Log("[SRM] preview.27 method-first invoke, no GCHandle, lookup=%p",findById);
         g_api.findAll=Exact(module,objectClass,"FindObjectsOfType",{"Type","Boolean"});
         if (!g_api.findAll) g_api.findAll=g_api.methodFromName(objectClass,"FindObjectsOfType",2);
         g_api.getName = g_api.methodFromName(objectClass, "get_name", 0);
@@ -1390,7 +1390,7 @@ namespace
 		}
 		if(!passed && now-started>=std::chrono::seconds(15)){
             passed=true;
-            Log("[SRM] tick alive 15s preview.26");
+            Log("[SRM] tick alive 15s preview.27");
         }
         if (requestIds.empty()) return;
         for (int id : requestIds)
@@ -1636,7 +1636,7 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
 	if (!output) return GAKU_E_INVALID_ARGUMENT;
 	if (outputSize < sizeof(GakuPluginDescriptor)) return GAKU_E_SIZE;
 	const GakuPluginDescriptor descriptor{GAKU_ABI_VERSION, sizeof(GakuPluginDescriptor),
-		"gakusrm", "GakuSRM", "0.3.4-preview.26",
+		"gakusrm", "GakuSRM", "0.3.4-preview.27",
 		Activate, RuntimeReady, Tick, nullptr, DesktopUi, Shutdown};
 	*output = descriptor;
 	return GAKU_OK;

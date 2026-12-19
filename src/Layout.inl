@@ -25,6 +25,10 @@ void SaveLayout(int token){
         if(!id)continue;
         auto& e=entities.at(id);
         std::string fields;
+#ifdef GAKU_EDITOR27
+        if(auto it=Editor::paints.find(id);it!=Editor::paints.end()&&it->second.renderer.get()==e.root.get())
+            fields+="M,"+it->second.spec+",";
+#endif
         if(e.hidden&&!e.autoHidden)fields+="H,";
         bool copy=path.starts_with("C");
         if(copy){
@@ -58,7 +62,7 @@ void SaveLayout(int token){
     savedPaths=std::move(out);
     Report("已读取布局 · "+std::to_string(count)+" 个对象");
 }
-struct LayoutItem {bool hide=false,show=false;std::optional<Vec3> values[3];};
+struct LayoutItem {std::string paint;bool hide=false,show=false;std::optional<Vec3> values[3];};
 bool ParseLayout(const std::string& data,int& rgb,std::map<std::string,LayoutItem>& records){
     if(data.size()>60000||!data.starts_with("L1;"))return false;
     const char* pos=data.data()+3;
@@ -90,6 +94,13 @@ bool ParseLayout(const std::string& data,int& rgb,std::map<std::string,LayoutIte
             char tag=*pos;pos+=2;
             if((tag=='H'||tag=='V')&&!rec.hide&&!rec.show){
                 rec.hide=tag=='H';rec.show=tag=='V';continue;
+            }
+            if(tag=='M'&&rec.paint.empty()){
+                int c,a,g,k;
+                if(!number(c,',')||!number(a,',')||!number(g,',')||!number(k,',')||
+                   unsigned(c)>0xffffff||unsigned(a)>100||unsigned(g)>0xffffff||unsigned(k)>800)return false;
+                rec.paint=std::to_string(c)+","+std::to_string(a)+","+std::to_string(g)+","+std::to_string(k);
+                continue;
             }
             int k=tag-'0';
             if(k<0||k>2||rec.values[k])return false;
@@ -145,6 +156,12 @@ void LoadLayout(const std::string& data,int mask){
         Photo("photoKeep",mask,rgb);
         if(!background||!Same(background->applied,Color{((rgb>>16)&255)/255.f,((rgb>>8)&255)/255.f,(rgb&255)/255.f,1}))return;
     }
+#ifdef GAKU_EDITOR27
+    for(auto& [path,rec]:records)if(!rec.paint.empty()){
+        auto it=index.find(path);
+        if(it!=index.end()&&it->second&&Editor::PaintOne(it->second,rec.paint))++count;else ++skipped;
+    }
+#endif
     Report("布局已更改 "+std::to_string(count)+" 项，跳过 "+std::to_string(skipped)+(rgb>=0?" · 已应用底色":""));
 }
 }

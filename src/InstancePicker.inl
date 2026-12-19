@@ -680,8 +680,9 @@ namespace Picker
 #include "UnityOutline.inl"
 #include "PhotoStudio.inl"
 #include "WorldOutline.inl"
-#include "Copies.inl"
 #define GAKU_EDITOR27
+namespace Editor {bool Detach(int,void*);}
+#include "Copies.inl"
 #include "Editor.inl"
 #include "Backdrop.inl"
 #include "Arrange.inl"
@@ -891,6 +892,7 @@ namespace Picker
                 Report("无法枚举 Renderer");Publish();Overlay::Hide();return;
             }
             if(!Copies::owned.empty())Copies::Prune();
+            Editor::Prune();
             if(refresh&&backgroundOn)Studio::RefreshBackground(view.mask);
             if(firstAction){Log("[Pick] scan returned %zu renderers",entities.size());firstAction=false;}
             for(auto& [cmd,target]:work){

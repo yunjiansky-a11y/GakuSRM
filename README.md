@@ -1,4 +1,5 @@
 # GakuSRM
+> [preview.27 摄影棚实验版说明](docs/preview27.md)
 
 **GakuSRM**（Gakumas Scene Resource Manager）是《学园偶像大师》PC 版的场景与音效资源管理插件，运行在 **GakuLoader** 宿主内。
 
@@ -14,7 +15,7 @@
 
 ## 功能
 
-### 实体拾取（0.3.4-preview.26，待游戏实测）
+### 实体拾取（0.3.4-preview.27，待游戏实测）
 
 [升级、回滚、限制和验证记录](docs/preview26.md)
 

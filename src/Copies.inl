@@ -107,6 +107,9 @@ int Make(int id,const std::string& key,const Vec3* pose,int mask){
     auto mf=WorldLine::Add(node,a.filter),r=WorldLine::Add(node,a.renderer);
     if(!mf||!r||!GameLine::One(mf,a.meshSet,mesh))return fail("绑定副本网格失败");
     if(!GameLine::One(r,materialSetter,mats))return fail("写入副本材质失败");
+#ifdef GAKU_EDITOR27
+    if(!Editor::Detach(id,r))return fail("无法分离临时材质");
+#endif
     if(!GameLine::One(node,g_api.setActive,&on))return fail("启用副本失败");
     int rid=GetId(r);
     if(!rid||entities.contains(rid)||owned.contains(rid))return fail("无法验证副本实例 ID");

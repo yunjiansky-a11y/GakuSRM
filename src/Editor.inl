@@ -21,7 +21,7 @@ bool ResetPaint(int id){
     }
     Dispose(m);paints.erase(it);return true;
 }
-Studio::Color RGB(int n,float a,float k=1){
+Studio::Color TintColor(int n,float a,float k=1){
     return {((n>>16)&255)*k/255,((n>>8)&255)*k/255,(n&255)*k/255,a};
 }
 bool PaintOne(int id,const std::string& spec){
@@ -48,9 +48,9 @@ bool PaintOne(int id,const std::string& spec){
         void* args[]={g_api.stringNew(name),&c};bool yes=false;
         return args[0]&&Value(m,has,yes,args)&&yes&&Call(m,set,args);
     };
-    auto tint=RGB(rgb,alpha*.01f);
+    auto tint=TintColor(rgb,alpha*.01f);
     if(!(color("_BaseColor",tint)||color("_Color",tint)||color("_MainColor",tint))||
-       (power&&!color("_EmissionColor",RGB(emission,1,power*.01f)))){
+       (power&&!color("_EmissionColor",TintColor(emission,1,power*.01f)))){
         Dispose(m);return false;
     }
     if(power&&keyword)One(m,keyword,g_api.stringNew("_EMISSION"));
@@ -103,6 +103,20 @@ bool Move(int id,const std::string& cmd){
     if(!One(tr,a.write[k],&v))return false;
     f.last=v;f.active=true;
     Value(tr,a.read[k],f.last);return true;
+}
+bool Detach(int id,void* renderer){
+    auto it=paints.find(id);
+    if(it==paints.end())return true;
+    auto original=it->second.original.get();
+    return original&&One(renderer,MaterialSetter(),original)&&Shared(renderer)==original;
+}
+void Prune(){
+    for(auto it=paints.begin();it!=paints.end();){
+        auto& p=it->second;auto r=p.renderer.get();
+        if(!r||Shared(r)!=p.copy.get()){Dispose(p.copy.get());it=paints.erase(it);}
+        else ++it;
+    }
+    std::erase_if(poses,[](const auto& pair){return !pair.second.transform.get();});
 }
 void Clear(){
     for(auto it=paints.begin();it!=paints.end();)ResetPaint((it++)->first);

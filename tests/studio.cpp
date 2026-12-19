@@ -122,6 +122,16 @@ bool GameLine::One(void* o,void* m,void* v){
     return true;
 }
 int main(){
+    {
+        int rgb=-1;
+        std::map<std::string,Studio::LayoutItem> rows;
+        assert(Studio::ParseLayout("L1;-1;ab:V,M,16777215,100,0,800,;",rgb,rows));
+        assert(rows.at("ab").paint=="16777215,100,0,800");
+        for(const char* bad:{"L1;-1;ab:M,1,101,1,0,;","L1;-1;ab:M,1,80,1,801,;","L1;-1;ab:M,1,80,1,5,M,1,80,1,5,;"}){
+            rows.clear();assert(!Studio::ParseLayout(bad,rgb,rows));
+        }
+        puts("PASS material layout roundtrip fields and invalid ranges");
+    }
     using namespace Studio;
     api.flags=tag("flags");api.color=tag("color");api.setFlags=tag("setFlags");api.setColor=tag("setColor");
     for(int i=0;i<3;i++){api.read[i]=tag("get"+std::to_string(i));api.write[i]=tag("set"+std::to_string(i));}

@@ -40,3 +40,6 @@ jobs:
           python3 tests/core.py
           g++ -std=c++20 tests/studio.cpp -o /tmp/studio && /tmp/studio
           node --check ui/picker.js
+      - run: |
+          python3 -m pip install playwright
+          python3 tests/editor_ui.py

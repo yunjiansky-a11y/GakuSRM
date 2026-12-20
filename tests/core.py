@@ -349,6 +349,6 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)/'core.cpp'
-    path.write_text(mock+s+rpc+test)
+    path.write_text(mock+(base/'src/LiveNames.inl').read_text()+s+rpc+test)
     subprocess.run(['g++','-std=c++20','-O1','-fsanitize=undefined',path,'-o',path.with_suffix('')],check=True)
     subprocess.run([path.with_suffix('')],check=True)

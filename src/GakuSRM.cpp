@@ -191,6 +191,8 @@ namespace
 	}
 
 	#include "Managed.inl"
+    #include "LiveScene.inl"
+    #include "LiveNames.inl"
     std::unordered_map<std::string, Root> g_assetBundles;
 	namespace Picker { void Bind(void*, HMODULE, void*, void*, void*); }
 
@@ -230,7 +232,8 @@ namespace
 			void* image = assemblyImage(assemblies[i]);
 			const char* name = image ? imageName(image) : nullptr;
 			if (!name) continue;
-			if (!uguiImage && strcmp(name,"UnityEngine.UI.dll")==0) uguiImage=image;
+			LiveScene::BindImage(name,image);
+            if (!uguiImage && strcmp(name,"UnityEngine.UI.dll")==0) uguiImage=image;
             if (!uiImage && strcmp(name,"UnityEngine.UIModule.dll")==0) uiImage=image;
             if (!coreImage && strcmp(name, "UnityEngine.CoreModule.dll") == 0) coreImage = image;
 			if (!bundleImage && strcmp(name, "UnityEngine.AssetBundleModule.dll") == 0) bundleImage = image;
@@ -248,6 +251,9 @@ namespace
         if(!unboxValue) return false;
         findById=Exact(module,objectClass,"FindObjectFromInstanceID",{"Int32"});
         Log("[SRM] 0.4.0 method-first invoke, no GCHandle, lookup=%p",findById);
+        auto componentClass=g_api.classFromName(coreImage,"UnityEngine","Component");
+        LiveScene::owner=componentClass ? g_api.methodFromName(componentClass,"get_gameObject",0) : nullptr;
+        LiveScene::findUnsorted=Exact(module,objectClass,"FindObjectsByType",{"Type","FindObjectsInactive","FindObjectsSortMode"});
         g_api.findAll=Exact(module,objectClass,"FindObjectsOfType",{"Type","Boolean"});
         if (!g_api.findAll) g_api.findAll=g_api.methodFromName(objectClass,"FindObjectsOfType",2);
         g_api.getName = g_api.methodFromName(objectClass, "get_name", 0);
@@ -1266,6 +1272,8 @@ namespace
 			g_lastScan = now;
             static bool firstScan=true;
             if(firstScan) Log("[SRM] scene scan begin visible=%d",int(panelVisible));
+            LiveScene::Scan live;
+            live.Collect();
             bool inactive=true;
             void* args[]={g_api.gameObjectType,&inactive};
             void* array=Invoke(nullptr,g_api.findAll,args);
@@ -1284,28 +1292,33 @@ namespace
 				const bool isModel = name.rfind("mdl_", 0) == 0;
 				const bool isLight = name.find("light") != std::string::npos || name.find("Light") != std::string::npos;
 				const bool inOriginalList = isModel || isLight;
-				if (!inOriginalList && !g_showAll.load(std::memory_order_relaxed)) continue;
+				bool listed=false;
+                auto mapped = LiveNames::Lookup(name,&listed);
+                if (!inOriginalList && !listed && !live.owners.contains(go) &&
+                    !g_showAll.load(std::memory_order_relaxed)) continue;
+                auto tr = Invoke(go,g_getTransform,nullptr);
+                const auto native = live.Describe(tr);
 				const int id = GetId(go);
 				if (!id) continue;
 				Item item;
 				item.id = id;
 				item.name = name;
-				std::string baseName = name;
-				const size_t variantSuffix = baseName.find(" Variant");
-				if (variantSuffix != std::string::npos) baseName.resize(variantSuffix);
-				auto mapped = g_nameMap.find(name);
-				if (mapped == g_nameMap.end() && baseName != name) mapped = g_nameMap.find(baseName);
-				if (inOriginalList)
+                if (const char* category=LiveScene::Category(native.role))
+                {
+                    item.category=category;
+                    item.note=mapped && !mapped->second.empty() ? mapped->second : ModelLabel(name);
+                }
+                else if (inOriginalList)
 				{
 					item.category = CategoryOf(name);
 					item.note = ModelLabel(name);
-					if (mapped != g_nameMap.end() && !mapped->second.second.empty())
-						item.note = mapped->second.second;
+					if (mapped && !mapped->second.empty())
+						item.note = mapped->second;
 				}
-				else if (mapped != g_nameMap.end())
+				else if (mapped)
 				{
-					item.category = std::string("列表外/") + mapped->second.first;
-					item.note = mapped->second.second;
+					item.category = std::string("列表外/") + mapped->first;
+					item.note = mapped->second;
 				}
 				else
 				{
@@ -1318,10 +1331,9 @@ namespace
 				int depth = 0;
 				if (g_getTransform && g_parent)
 				{
-					void* tr=Invoke(go,g_getTransform,nullptr);
-                    depth = GetDepth(tr);
+					depth = GetDepth(tr);
 				}
-				item.protectedNode = IsProtectedName(name) || depth <= 1 || !inOriginalList;
+				item.protectedNode = native.protect || IsProtectedName(name) || depth <= 1 || !inOriginalList;
 				snapshot.push_back(std::move(item));
 				objects.emplace_back(id, Root(go,id));
 			}

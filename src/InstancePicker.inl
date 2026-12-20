@@ -365,8 +365,8 @@ namespace Picker
             if(e.name=="GakuSRM.Picture"||e.name=="GakuSRM.WorldContour"){entities.erase(id);return;}
             e.parent=GetParentName(go);
             e.blocked=IsProtectedName(e.name) || IsProtectedName(e.parent);
-            auto m=g_nameMap.find(e.name);
-            if(!e.name.starts_with("GakuSRM.Copy_")||e.label.empty())e.label=m!=g_nameMap.end() && !m->second.second.empty()?m->second.second:ModelLabel(e.name);
+            auto m=LiveNames::Lookup(e.name);
+            if(!e.name.starts_with("GakuSRM.Copy_")||e.label.empty())e.label=m && !m->second.empty()?m->second:ModelLabel(e.name);
             auto cls=objectClassOf ? objectClassOf(r):nullptr;
             e.type=cls && classNameOf ? classNameOf(cls):"Renderer";
         })) return false;

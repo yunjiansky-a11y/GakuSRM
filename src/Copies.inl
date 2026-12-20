@@ -45,6 +45,7 @@ int Make(int id,const std::string& key,const Vec3* pose,int mask){
         return reject("请选择未锁定、未受保护的静态网格原件");
     auto src=e.root.get();auto t=Studio::Transform(e);
     if(!src||!t)return reject("原件或变换已失效");
+    if(!Surface::ResolvePending(id))return reject("原件材质尚未确认");
     auto category=Studio::Classify(t);
     if(category==Studio::Kind::Character||category==Studio::Kind::Interface)return reject("无法复制角色或界面层级");
     bool known=false;
@@ -110,7 +111,11 @@ int Make(int id,const std::string& key,const Vec3* pose,int mask){
     // The temporary tint material must never become a dependency of a copy.
     if(auto tint=Surface::changes.find(id);tint!=Surface::changes.end()){
         auto original=tint->second.original.get();
-        if(!original||!GameLine::One(r,Surface::set,original))return fail("无法分离原件的临时材质");
+        void *sourceSlot=nullptr,*copySlot=nullptr;
+        if(tint->second.renderer.get()!=src||!Surface::ReadSlot(src,sourceSlot)||
+           !sourceSlot||sourceSlot!=tint->second.instance.get()||!original||
+           !GameLine::One(r,Surface::set,original)||!Surface::ReadSlot(r,copySlot)||copySlot!=original)
+            return fail("无法确认副本已分离原件的临时材质");
     }
     if(!GameLine::One(node,g_api.setActive,&on))return fail("启用副本失败");
     int rid=GetId(r);

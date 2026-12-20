@@ -3,28 +3,94 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [fix/material-detach-safety]
+    branches: [feature/instance-picker, main]
 permissions:
   contents: read
 jobs:
-  audit:
+  simulation:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise picker with mock game objects
+        run: |
+          set -eu
+          for test in core capture invoke monitor render_sync; do python3 "tests/$test.py"; done
+          for test in keys studio world pixel_pick segmentation; do
+            g++ -std=c++20 -O1 -fsanitize=undefined -fno-sanitize-recover=undefined "tests/$test.cpp" -o "$RUNNER_TEMP/$test"
+            (cd "$RUNNER_TEMP" && "./$test")
+          done
+  win64:
+    env:
+      PYTHONUTF8: "1"
+    needs: simulation
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+          update: true
+          path-type: inherit
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile x64 plugin
+        shell: msys2 {0}
+        run: |
+          set -e
+          mkdir -p dist
+          g++ -std=c++20 -O2 -shared -static -Iinclude -Isrc -Ideps/imgui -o dist/GakuSRM.dll src/GakuSRM.cpp deps/imgui/imgui{,_draw,_widgets,_tables}.cpp -lkernel32 -luser32 -lgdi32 -lcomctl32 -lole32 -loleaut32
+      - name: Verify ABI and package with pinned frontend
+        shell: pwsh
+        run: |
+          python -m pip install pefile unicorn
+          python tests/abi.py dist/GakuSRM.dll
+          if ($LASTEXITCODE) {throw 'ABI check failed'}
+          Invoke-WebRequest 'https://github.com/yunjiansky-a11y/GakuSRM/releases/download/v0.3.0/GakuSRM_v0.3.0.zip' -OutFile base.zip
+          python tools/package.py base.zip
+          if ($LASTEXITCODE) {throw 'Packaging failed'}
+          Expand-Archive (Get-Item dist/*-win64.zip).FullName -DestinationPath extracted
+          ./tests/install.ps1 -Package extracted
+      - name: Check WebView2 messages in Chromium
+        shell: pwsh
+        run: |
+          python -m pip install playwright
+          python -m playwright install chromium
+          ./extracted/install.ps1 -Plugins (New-Item -ItemType Directory -Path fixture).FullName
+          $chrome = python -c "from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()"
+          python tests/panel.py fixture/GakuSRM.UI "$chrome"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GakuSRM-win64
+          path: dist/*-win64.zip
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'yunjiansky-a11y/GakuSRM'
+    needs: win64
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify public download and prior repository state
+      - uses: actions/download-artifact@v4
+        with:
+          name: GakuSRM-win64
+          path: artifacts
+      - name: Publish v0.4.0 only on the merge introducing its release notes
         env:
           GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
         run: |
           set -eu
-          gh api repos/$GITHUB_REPOSITORY/actions/runs?per_page=12 --jq '.workflow_runs[]|[.id,.name,.conclusion,.head_branch]|@tsv'
-          gh api repos/$GITHUB_REPOSITORY/releases/tags/v0.4.0 --jq '[.draft,.prerelease,.assets[].name,.assets[].digest]'
-          curl --retry 2 -fLsS https://github.com/yunjiansky-a11y/GakuSRM/releases/download/v0.4.0/GakuSRM-0.4.0-win64.zip -o release.zip
-          sha256sum release.zip
-          unzip -q release.zip -d verified
-          cd verified
-          sha256sum -c SHA256SUMS.txt --quiet
-          test "$(find base/GakuSRM.UI/audio -name '*.mp3' | wc -l)" -eq 317
-          test -s dist/GakuSRM.dll
-          echo "PASS public ZIP, manifest and 317 MP3 files"
+          file=artifacts/GakuSRM-0.4.0-win64.zip
+          test -f "$file" || exit 0
+          gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[] | select(.status=="added") | .filename' > added.txt
+          grep -Fxq docs/v0.4.0.md added.txt || exit 0
+          if gh release view v0.4.0 >/dev/null 2>&1; then exit 0; fi
+          gh release create v0.4.0 "$file" --target "$GITHUB_SHA" --title 'GakuSRM v0.4.0' --notes-file docs/v0.4.0.md --latest

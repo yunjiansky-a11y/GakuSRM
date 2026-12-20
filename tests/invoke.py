@@ -47,6 +47,9 @@ int main(){
     findById=&lookupKey;
     assert(r.get()==&objectKey);
     live=false;assert(!r.get());live=true;
+    bool uncertain=false;
+    fail=true;assert(!r.get(&uncertain)&&uncertain);fail=false;
+    assert(r.get(&uncertain)==&objectKey&&!uncertain);
     found=&newObject;assert(!r.get());
     found=nullptr;assert(!r.get());
     puts("PASS native invoke order, args, null method, exception, frame expiry, destroyed and reused IDs");

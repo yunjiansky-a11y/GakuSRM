@@ -35,7 +35,9 @@ struct Root {
     explicit Root(void* obj,int known=0):id(known?known:GetId(obj)),identity(reinterpret_cast<uintptr_t>(obj)){
         FrameObjects::Observe(id,obj);
     }
-    void* get() const {
+    // A failed lookup is not proof that a Unity object was destroyed.
+    void* get(bool* uncertain=nullptr) const {
+        if(uncertain)*uncertain=false;
         if(!id) return nullptr;
         void* obj=nullptr;
         if(auto f=FrameObjects::current) {
@@ -45,13 +47,19 @@ struct Root {
         if(!obj && findById) {
             int key=id;
             void* args[]={&key};
-            obj=Invoke(nullptr,findById,args);
+            bool ok=false;
+            obj=Invoke(nullptr,findById,args,&ok);
+            if(!ok&&uncertain)*uncertain=true;
         }
         if(!obj || reinterpret_cast<uintptr_t>(obj)!=identity) return nullptr;
         if(!aliveMethod) return obj;
         bool alive=false;
         void* args[]={obj};
-        return Value(nullptr,aliveMethod,alive,args) && alive ? obj:nullptr;
+        if(!Value(nullptr,aliveMethod,alive,args)){
+            if(uncertain)*uncertain=true;
+            return nullptr;
+        }
+        return alive ? obj:nullptr;
     }
 };
 void* Exact(HMODULE module,void* cls,const char* name,std::initializer_list<const char*> params)

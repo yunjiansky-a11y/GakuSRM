@@ -13,7 +13,7 @@ Node* mainCamera=&cam;
 struct Root{
     Node* p;
     Root(void* v):p((Node*)v){}
-    void* get()const{return p->alive?p:nullptr;}
+    void* get(bool* uncertain=nullptr)const{if(uncertain)*uncertain=false;return p->alive?p:nullptr;}
 };
 struct Entity{
     Root root;
@@ -54,9 +54,16 @@ int meshCount=1;
 void *rendererMatrix=tag("rendererMatrix"),*transformMatrix=tag("transformMatrix");
 Node originalMat{223,"source"},privateMat{224,"instance"},externalMat{225,"external"};
 void* activeMat=&originalMat;
-void* Invoke(void* p,void* m,void**){
+bool readFailure=false,ignoreDetach=false,failAfterAttach=false,refuseRestore=false;
+void* cloneMaterial=nullptr;
+void* Invoke(void* p,void* m,void**,bool* succeeded=nullptr){
+    if(succeeded)*succeeded=true;
+    if(m==tag("get_sharedMaterial")){
+        if(readFailure){if(succeeded)*succeeded=false;return nullptr;}
+        return p==&cloneNode?cloneMaterial:activeMat;
+    }
     if(m==tag("Find"))return tag("shader");
-    if(m==tag("get_sharedMaterial"))return activeMat;
+
     if(m==tag("component")||m==tag("mesh")||m==tag("mats")||m==tag("shared"))return p;
     if(m==g_cameraMain)return mainCamera;
     if(m==g_parent)return static_cast<Node*>(p)->parent;
@@ -127,7 +134,14 @@ template<class T>bool Value(void* obj,void* m,T& out){
 bool GameLine::One(void* o,void* m,void* v){
     using namespace Studio;
     if(m==destroy&&v==&privateMat){privateMat.alive=false;return true;}
-    if(m==tag("set_sharedMaterial")){activeMat=v;return true;}
+    if(m==tag("set_sharedMaterial")){
+        if(o==&cloneNode){if(!ignoreDetach)cloneMaterial=v;return true;}
+        if(refuseRestore&&v==&originalMat)return false;
+        activeMat=v;
+        if(failAfterAttach&&v==&privateMat)readFailure=true;
+        return true;
+    }
+    if(m==Copies::setMaterials&&!failMaterial)cloneMaterial=activeMat;
     if(o==&privateMat)return true;
     if(m==destroy){assert(v==&cloneNode);cloneNode.alive=false;return true;}
     if(m==WorldLine::api.materialSet)singleSet=true;
@@ -166,9 +180,14 @@ int main(){
     }
     Surface::Command("tint:112233,50,778899,200,",-5);
     assert(activeMat==&privateMat&&Surface::Encode(-5)=="T,112233,50,778899,200,");
+    readFailure=true;
+    assert(!Surface::Reset(-5));
+    assert(privateMat.alive&&activeMat==&privateMat&&Surface::changes.contains(-5));
+    readFailure=false;
     SaveLayout(54);auto tintLayout=savedPaths;
     assert(Surface::Reset(-5)&&activeMat==&originalMat&&!privateMat.alive);
     LoadLayout(tintLayout,-1);assert(activeMat==&privateMat);
+    assert(msg.find("布局已更改 1 项")!=std::string::npos);
     activeMat=&externalMat;assert(Surface::Reset(0)&&activeMat==&externalMat&&originalMat.alive);
     activeMat=&originalMat;
     Surface::Command("tint:S,112233,100,778899,0,",-5);
@@ -200,6 +219,18 @@ int main(){
     assert(!packet.Take(9,bytes)&&packet.Take(8,bytes)&&bytes.size()==1280*720&&bytes.back()==0xff8000ff);
     puts("PASS material isolation, layout, external override, actor root and ambiguity, image chunks");
     Copies::materials=tag("mats");Copies::setMaterials=tag("setMats");
+    Surface::Command("tint:S,100,100,0,0,",-5);
+    assert(activeMat==&privateMat);
+    ignoreDetach=true;Copies::Duplicate(-5,-1);
+    assert(Copies::owned.empty()&&!cloneNode.alive&&privateMat.alive);
+    assert(Copies::lastFailure.find("分离")!=std::string::npos);
+    ignoreDetach=false;assert(Surface::Reset(-5));
+    failAfterAttach=refuseRestore=true;
+    assert(!Surface::Apply(-5,{.solid=true}));
+    assert(activeMat==&privateMat&&privateMat.alive);
+    failAfterAttach=readFailure=refuseRestore=false;
+    assert(Surface::Reset(-5)&&activeMat==&originalMat&&!privateMat.alive);
+    puts("PASS transient read, ignored clone setter, failed write verification and restoration");
     failMaterial=true;Copies::Duplicate(-5,-1);assert(Copies::owned.empty()&&!cloneNode.alive);
     failMaterial=false;batched=true;Copies::Duplicate(-5,-1);assert(Copies::owned.empty());batched=false;
     staticBatch=nullptr;

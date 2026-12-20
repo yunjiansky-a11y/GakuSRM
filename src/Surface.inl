@@ -21,18 +21,58 @@ void Bind(){
     color=Exact(gameAssembly,materialClass,"SetColor",{"String","Color"});
     keyword=Exact(gameAssembly,materialClass,"EnableKeyword",{"String"});
 }
+// Never destroy an assigned material until the renderer is gone or the
+// first slot is positively known to have detached it.
+bool ReadSlot(void* renderer,void*& slot){
+    bool ok=false;
+    slot=Invoke(renderer,get,nullptr,&ok);
+    return ok;
+}
+struct Pending {Root renderer,previous,candidate;};
+std::map<int,Pending> pending;
+bool ResolvePending(int id){
+    auto it=pending.find(id);
+    if(it==pending.end())return true;
+    auto& item=it->second;
+    bool uncertain=false;
+    auto r=item.renderer.get(&uncertain);
+    if(uncertain)return false;
+    auto m=item.candidate.get(&uncertain);
+    if(uncertain)return false;
+    if(m&&r){
+        void* slot=nullptr;
+        if(!ReadSlot(r,slot))return false;
+        if(slot==m){
+            auto old=item.previous.get();
+            if(!old||!GameLine::One(r,set,old)||!ReadSlot(r,slot)||slot!=old)return false;
+        }
+    }
+    if(m&&!GameLine::One(nullptr,destroy,m))return false;
+    pending.erase(it);
+    return true;
+}
 bool Reset(int id){
     bool ok=true;
+    for(auto it=pending.begin();it!=pending.end();){
+        int key=(it++)->first;
+        if((!id||key==id)&&!ResolvePending(key))ok=false;
+    }
     std::erase_if(changes,[&](auto& pair){
-        if(id&&pair.first!=id)return false;
+        if((id&&pair.first!=id)||pending.contains(pair.first))return false;
         auto& e=pair.second;
-        auto r=e.renderer.get(),m=e.instance.get();
+        bool uncertain=false;
+        auto r=e.renderer.get(&uncertain);
+        if(uncertain){ok=false;return false;}
+        auto m=e.instance.get(&uncertain);
+        if(uncertain){ok=false;return false;}
         if(!m)return true;
-        if(r&&Invoke(r,get,nullptr)==m){
+        void* slot=nullptr;
+        if(r&&!ReadSlot(r,slot)){ok=false;return false;}
+        if(r&&slot==m){
             auto orig=e.original.get();
-            if(!orig||!GameLine::One(r,set,orig)||Invoke(r,get,nullptr)!=orig){ok=false;return false;}
+            if(!orig||!GameLine::One(r,set,orig)||!ReadSlot(r,slot)||slot!=orig){ok=false;return false;}
         }
-        GameLine::One(nullptr,destroy,m);
+        if(!GameLine::One(nullptr,destroy,m)){ok=false;return false;}
         return true;
     });
     return ok;
@@ -54,6 +94,7 @@ bool Apply(int id,Style s){
     if(!findById||!aliveMethod||!allocate||!destroy||(!s.solid&&(!ctor&&!instantiate))||!get||!set||(!s.solid&&(!property||!color))||!g_api.stringNew){
         Report("当前游戏缺少材质复制或颜色接口");return false;
     }
+    if(!ResolvePending(id)){Report("上次材质写入尚未确认，请稍后重试");return false;}
     auto prev=changes.find(id);
     auto current=Invoke(r,get,nullptr);
     if(!current||!GetId(current)){Report("未找到首个材质");return false;}
@@ -91,9 +132,14 @@ bool Apply(int id,Style s){
         base=Paint(m,key,s.rgb,s.alpha*.01f,1)||base;
     bool glow=!s.solid&&s.power&&Paint(m,"_EmissionColor",s.glow,1,s.power*.01f);
     if(glow&&keyword){auto key=g_api.stringNew("_EMISSION");if(key)GameLine::One(m,keyword,key);}
-    if(!GetId(m)||(!base&&!glow)||!GameLine::One(r,set,m)||Invoke(r,get,nullptr)!=m){
-        if(Invoke(r,get,nullptr)==m)GameLine::One(r,set,current);
-        GameLine::One(nullptr,destroy,m);Report("着色器不支持标准颜色属性或材质写入失败");return false;
+    if(!GetId(m)||(!base&&!glow)){
+        GameLine::One(nullptr,destroy,m);Report("着色器不支持标准颜色属性");return false;
+    }
+    void* slot=nullptr;
+    if(!GameLine::One(r,set,m)||!ReadSlot(r,slot)||slot!=m){
+        pending.emplace(id,Pending{Root(r),Root(current),Root(m)});
+        Report(ResolvePending(id)?"材质写入失败，已撤回":"材质状态未确认，已保留并等待重试");
+        return false;
     }
     if(prev!=changes.end())GameLine::One(nullptr,destroy,current);
     changes.insert_or_assign(id,Entry{Root(r),Root(orig),Root(m),s});
@@ -124,12 +170,15 @@ void Command(const std::string& cmd,int target){
 }
 void Poll(){
     static uint64_t check=0;auto now=GetTickCount64();
-    if(changes.empty()||now<check)return;
+    if((changes.empty()&&pending.empty())||now<check)return;
     check=now+1000;
+    for(auto it=pending.begin();it!=pending.end();)ResolvePending((it++)->first);
     std::vector<int> stale;
     for(auto& [id,e]:changes){
+        if(pending.contains(id))continue;
         auto r=e.renderer.get();
-        if(!r||!e.instance.get()||Invoke(r,get,nullptr)!=e.instance.get())stale.push_back(id);
+        void* slot=nullptr;
+        if(!r||!e.instance.get()||(ReadSlot(r,slot)&&slot!=e.instance.get()))stale.push_back(id);
     }
     for(int id:stale)Reset(id);
 }

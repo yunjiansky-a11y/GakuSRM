@@ -17,12 +17,12 @@ $sources = @(
     (Join-Path $root 'deps\imgui\imgui_tables.cpp')
 )
 
-$tempOutput = Join-Path $env:TEMP 'GakuSRM_build.dll'
+$tempOutput = Join-Path ([IO.Path]::GetTempPath()) ('GakuSRM_'+[guid]::NewGuid().ToString('N')+'.dll')
 $arguments = @(
-    '-std=c++20', '-O2', '-shared', '-static', '-fpermissive',
-    '-I' + (Join-Path $root 'include'),
-    '-I' + (Join-Path $root 'src'),
-    '-I' + (Join-Path $root 'deps\imgui'),
+    '-std=c++20', '-O2', '-shared', '-static',
+    ('-I' + (Join-Path $root 'include')),
+    ('-I' + (Join-Path $root 'src')),
+    ('-I' + (Join-Path $root 'deps\imgui')),
     '-o', $tempOutput
 ) + $sources + @(
     '-lkernel32', '-luser32', '-lgdi32', '-lcomctl32', '-lole32', '-loleaut32'

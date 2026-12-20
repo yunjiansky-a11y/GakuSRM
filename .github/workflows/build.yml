@@ -21,6 +21,8 @@ jobs:
             (cd "$RUNNER_TEMP" && "./$test")
           done
   win64:
+    env:
+      PYTHONUTF8: "1"
     needs: simulation
     runs-on: windows-latest
     timeout-minutes: 25

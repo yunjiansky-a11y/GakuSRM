@@ -250,7 +250,7 @@
     <section><button id="keySave" class="primary">保存键位</button><button id="keyReset">恢复默认</button></section><small id="keyWarning" role="alert" hidden style="color:#ffb7af"></small><small id="keyNote"></small></details>
     <details><summary>操作说明</summary><p>右键点选或拖框，Shift 增减点选或追加框选。关闭模式后仍可用 Ctrl + 右键。默认金色为悬停，青色为选中。请核对选中列表再隐藏。游戏窗口中按 Delete 隐藏选中项，可在快捷键管理中查看恢复键。包围盒候选仅供手动选择，可能包含遮挡物。</p></details>
     <section><button id="viewport">视口 · 自动</button></section><small>Ctrl + L 切换视口。选中角色部件时按住 Shift 预览其他对象。Ctrl + K 导出全图和选中遮罩。请切回游戏，结果保存到 plugins/GakuSRM-Masks。未读到的网格会跳过。</small>
-    </div><div id="inspect"><div id="inspectTop"><output role="status"></output></div><input type="search" id="entitySearch" placeholder="筛选列表 · 名称、实例 ID 或父节点" aria-label="筛选实体列表"><div id="selected"></div><div id="candidates"></div><div id="hidden"></div><div id="locked"></div></div></div></aside>`
+    </div><div id="inspect"><div id="inspectTop"><output role="status"></output><button hidden id="queueWarning" role="alert" title="点击关闭">操作队列已满，有操作未执行。请核对当前状态后重试。 ×</button></div><input type="search" id="entitySearch" placeholder="筛选列表 · 名称、实例 ID 或父节点" aria-label="筛选实体列表"><div id="selected"></div><div id="candidates"></div><div id="hidden"></div><div id="locked"></div></div></div></aside>`
   const $ = s => root.querySelector(s)
   let seq=610000000, pending=0, sent=0, revision=0, prev=''
   function send(method,params={}) {
@@ -832,9 +832,14 @@
       area.append(row)
     }
   }
+  $('#queueWarning').onclick=()=>$('#queueWarning').hidden=true
   web?.addEventListener('message',e=>{
     let m=e.data
     if(typeof m==='string'){try{m=JSON.parse(m)}catch{return}}
+    if(m?.type==='response'&&!m.ok&&m.error?.code==='picker_queue_full'){
+      $('#queueWarning').hidden=false
+      return
+    }
     if(upload&&m?.id===ack&&m.type==='response'){
       if(m.ok)sendChunk();else finishUpload('上传失败，检查 DLL 版本');return
     }

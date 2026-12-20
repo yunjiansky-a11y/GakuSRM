@@ -203,16 +203,24 @@ namespace Picker
         result.append(state,1);
         return result;
     }
-    void Queue(const std::string& cmd,int target) {
+    bool Queue(const std::string& cmd,int target) {
         std::lock_guard lock(bridge);
         if(cmd.starts_with("prop")&&cmd.size()>7&&cmd[6]=='='&&!queue.empty()&&
            queue.back().second==target&&queue.back().first.compare(0,7,cmd,0,7)==0){
-            queue.back().first=cmd;return;
+            queue.back().first=cmd;return true;
         }
         if(cmd.starts_with("delta:")&&!queue.empty()&&queue.back().second==target&&queue.back().first.starts_with("delta:")){
-            queue.back().first=cmd;return;
+            queue.back().first=cmd;return true;
         }
-        if(queue.size()<32) queue.emplace_back(cmd,target);
+        // Keep the original 32-command limit for ordinary work. Allow one
+        // extra slot per recovery command without reordering user actions.
+        if(queue.size()>=32){
+            if(cmd!="multiEnd"&&cmd!="propEnd"&&cmd!="restore")return false;
+            if(std::any_of(queue.begin()+32,queue.end(),[&](const auto& q){return q.first==cmd;}))
+                return false;
+        }
+        queue.emplace_back(cmd,target);
+        return true;
     }
     bool backgroundOn=false;
     std::string propState="null";

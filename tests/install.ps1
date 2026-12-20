@@ -5,7 +5,7 @@ $package=(Resolve-Path -LiteralPath $Package).Path
 $setup=Join-Path $package 'install.ps1'
 function Check-Srm([bool]$Condition,[string]$Message){if(!$Condition){throw $Message}}
 try {
-    $plugins=Join-Path $temp 'test plugins'
+    $plugins=Join-Path $temp '学偶 test plugins'
     [IO.Directory]::CreateDirectory($plugins)|Out-Null
     $dict=Join-Path $plugins 'GakuSRM_naming.tsv'
     $dll=Join-Path $plugins 'GakuSRM.dll'

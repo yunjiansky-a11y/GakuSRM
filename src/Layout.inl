@@ -115,6 +115,7 @@ void LoadLayout(const std::string& data,int mask){
     if(!ParseLayout(data,rgb,records)){Report("布局格式无效，未修改场景");return;}
     auto index=IndexLayout();
     Batch batch;int skipped=0;
+    std::set<int> changed;
     for(auto& [path,rec]:records){
         auto found=index.find(path);
         if(found==index.end()&&path.starts_with("C")){
@@ -126,7 +127,8 @@ void LoadLayout(const std::string& data,int mask){
             auto& copy=entities.at(created);
             index[path]=created;
             if(rec.tint&&!Surface::Apply(created,*rec.tint))++skipped;
-            if(rec.hide)Change(copy,false,mask);
+            changed.insert(created);
+            if(rec.hide){if(!Change(copy,false,mask))++skipped;}
             else batch.push_back({created,copy.generation,false});
             continue;
         }
@@ -135,7 +137,10 @@ void LoadLayout(const std::string& data,int mask){
         if(e.locked||!e.active){++skipped;continue;}
         for(int k=0;k<3;k++)if(rec.values[k]&&
            !Adjust("prop"+std::to_string(k)+"0=",id,&*rec.values[k],&batch))++skipped;
-        if(rec.tint&&!Surface::Apply(id,*rec.tint))++skipped;
+        if(rec.tint){
+            if(Surface::Apply(id,*rec.tint))changed.insert(id);
+            else ++skipped;
+        }
         if(rec.show&&e.hidden&&!e.autoHidden){
             if(Change(e,true,mask))batch.push_back({id,e.generation,false});
             else ++skipped;
@@ -145,7 +150,8 @@ void LoadLayout(const std::string& data,int mask){
             else ++skipped;
         }
     }
-    auto count=batch.size();Remember(std::move(batch));ForgetCandidates();hover=0;
+    for(auto& edit:batch)changed.insert(edit.id);
+    auto count=changed.size();Remember(std::move(batch));ForgetCandidates();hover=0;
     if(rgb>=0){
         if(!records.empty()&&std::none_of(records.begin(),records.end(),[&](auto& r){
             auto it=index.find(r.first);return it!=index.end()&&it->second;

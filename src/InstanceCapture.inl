@@ -21,12 +21,18 @@ std::string Save(Frame f,std::filesystem::path base){
     fs::create_directories(base);
     auto tmp=base/(std::string(date)+".partial");
     if(!fs::create_directory(tmp))throw std::runtime_error("duplicate output");
+    // Only the directory created by this invocation may be removed on failure.
+    struct Partial {
+        const fs::path& path;
+        bool committed=false;
+        ~Partial(){if(!committed){std::error_code ec;fs::remove_all(path,ec);}}
+    } partial{tmp};
     auto stats=Export(f,ids,backend,[&](const char* name,const void* data,size_t n){
         std::ofstream file(tmp/name,std::ios::binary);
         file.exceptions(std::ios::failbit|std::ios::badbit);
         file.write(static_cast<const char*>(data),n);file.close();
     });
-    fs::rename(tmp,base/date);
+    fs::rename(tmp,base/date);partial.committed=true;
     return backend+" 有像素 "+std::to_string(stats.drawn)+" 项，跳过 "+std::to_string(stats.missing)+
         " 项。plugins/GakuSRM-Masks/"+date;
 }

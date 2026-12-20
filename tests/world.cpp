@@ -25,7 +25,7 @@ int GetId(void* p){return p==tag("original")?7:0;}
 void Log(const char*,...){}
 std::string lineInfo;
 void Publish(){}
-struct Entity{uint64_t generation=1;bool hidden=false,visible=true;Root root{tag("original")};};
+struct Entity{bool enabled=true,active=true;std::string type="SkinnedMeshRenderer";uint64_t generation=1;bool hidden=false,visible=true;Root root{tag("original")};};
 std::map<int,Entity> entities{{7,{}}};
 void Update(Entity& e,void*,int){e.visible=!hidden;}
 bool RefreshPose(int,Silhouette::Mesh&,int,std::optional<Root>*){++poses;return !hidden;}
@@ -37,8 +37,10 @@ struct View{
     Silhouette::Viewport rect{0,0,1920,1080};
     bool Open(int){return true;}
 };
-template<class T>bool Value(void*,void*,T& out){
-    if constexpr(std::is_same_v<T,Silhouette::Matrix>)out=eye;
+void *projection=tag("proj"),*viewMatrix=tag("view"),*farMethod=tag("farClip"),*maskMethod=tag("mask"),*g_cameraMain=tag("original");
+template<class T>bool Value(void*,void* m,T& out){
+    if constexpr(std::is_same_v<T,Silhouette::Matrix>){out=eye;if(m==projection)out.a[10]=.001f;}
+    else if constexpr(std::is_same_v<T,float>)out=100.f;
     else out=1;
     return true;
 }
@@ -58,17 +60,24 @@ bool Call(void* obj,void* method,void** args=nullptr){
     }
     if(method==g_api.setActive){assert(obj==tag("go"));active=*static_cast<bool*>(args[0]);}
     if(method==destroy){
-        assert(args[0]==tag("go")||args[0]==tag("mesh")||args[0]==tag("Material"));deleted++;
+        assert(args[0]==tag("go")||args[0]==tag("mesh")||args[0]==tag("Material")||args[0]==tag("Texture2D"));deleted++;
     }
     return true;
 }
 bool One(void* obj,void* method,void* arg){void* args[]={arg};return Call(obj,method,args);}
 template<class T>bool Upload(void* m,void*,void*,const std::vector<T>& data){
-    assert(m==meshClass&&!data.empty());++uploads;return !fail;
+    assert((m==meshClass||m==tag("Texture2D"))&&!data.empty());++uploads;return !fail;
 }
 }
 int lineWidth=33,pickRGB=0x39f3da,hoverRGB=0xffd265;std::set<int> selected{7};uint64_t clockMS=0;uint64_t GetTickCount64(){return clockMS;}
 #include "../src/WorldOutline.inl"
+bool backgroundOn=false;
+namespace Studio {
+bool Photo(const std::string&,int,int){backgroundOn=true;return true;}
+bool RestoreBackground(){backgroundOn=false;return true;}
+}
+void Report(const std::string& s){lineInfo=s;}
+#include "../src/Picture.inl"
 struct Item{int id;bool picked;Silhouette::Mesh mesh;bool animated;};
 struct Snapshot{int owner=1;std::vector<Item> items;};
 int main(){
@@ -86,5 +95,18 @@ int main(){
     entities.emplace(7,Entity{});fail=true;WorldLine::Sync(s);
     assert(!GameLine::blocked&&WorldLine::failed.contains(7)&&!active&&deleted==9&&WorldLine::parts.empty());
     fail=false;WorldLine::Sync(s);assert(!active);clockMS=2001;WorldLine::Sync(s);assert(active&&WorldLine::failed.empty());
+    WorldLine::Release();
+    Picture::Bind();
+    auto img=[](int id){
+        Picture::transfer.token=id;
+        Picture::transfer.pixels.resize(Picture::width*Picture::height);
+        Picture::Show(id);
+    };
+    auto d=deleted;img(1);
+    assert(active&&backgroundOn&&Picture::active);
+    auto u=uploads;Picture::Poll();assert(u==uploads);
+    backgroundOn=false;Picture::Poll();assert(!Picture::active&&deleted==d+4);
+    fail=true;img(2);assert(!Picture::active&&!backgroundOn&&deleted==d+8);
+    puts("PASS picture quad creation, cached projection, texture release and upload failure rollback");
     puts("PASS local parenting, 60 skin updates, static reuse, hide, destroyed source, failure teardown; original untouched");
 }

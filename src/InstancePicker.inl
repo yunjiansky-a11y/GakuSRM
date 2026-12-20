@@ -25,6 +25,7 @@ namespace Picker
     void* (*allocate)(void*){};
     void *coreModule{},*uiModule{},*baseModule{},*uguiModule{};
     HMODULE gameAssembly{};
+    void BindStudio();
     void Bind(void* image, HMODULE module,void* ui,void* corlib,void* ugui)
     {
         uguiModule=ugui;coreModule=image;uiModule=ui;baseModule=corlib;gameAssembly=module;
@@ -73,6 +74,7 @@ namespace Picker
         transformMatrix=method(g_transformClass,"get_localToWorldMatrix");
         rendererMatrix=method(r,"get_localToWorldMatrix");
         staticBatch=method(r,"get_isPartOfStaticBatch");
+        BindStudio();
         Log("[Pick] renderer=%p rect=%p view=%p projection=%p localToWorld=%p component=%p bake=%p enabled=%p",
             rendererType,cameraRect,viewMatrix,projection,transformMatrix,componentMethod,bake?bake:bake2,setter);
     }
@@ -164,7 +166,8 @@ namespace Picker
     }
     uint64_t serial=0;
     struct Entity {
-        uint64_t generation=++serial;
+        uint64_t generation=++serial,seenInScan=0;
+        bool autoHidden=false,privateCopy=false;
         bool locked=false;
         Root root;
         std::string name,parent,label,type;
@@ -188,11 +191,32 @@ namespace Picker
     std::mutex bridge;
     std::vector<std::pair<std::string,int>> queue;
     std::string state=R"({"mode":false,"gameLine":true,"lineInfo":"实体描边 · 等待点选","items":[],"status":"等待 Unity 主线程"})";
-    std::string State(){std::lock_guard lock(bridge);return state;}
+    // Fold independently changing window and loader flags into the client's revision.
+    uint64_t stateRevision=1;
+    std::string State(uint64_t seen=0,bool monitor=false,unsigned warnings=0){
+        std::lock_guard lock(bridge);
+        const uint64_t revision=stateRevision*8+(warnings&3)*2+unsigned(monitor);
+        if(seen==revision)return R"({"unchanged":true})";
+        std::string result="{\"revision\":"+std::to_string(revision)+",\"monitor\":"+
+            (monitor?"true":"false")+",\"keyWarnings\":"+std::to_string(warnings)+",";
+        result.reserve(result.size()+state.size());
+        result.append(state,1);
+        return result;
+    }
     void Queue(const std::string& cmd,int target) {
         std::lock_guard lock(bridge);
+        if(cmd.starts_with("prop")&&cmd.size()>7&&cmd[6]=='='&&!queue.empty()&&
+           queue.back().second==target&&queue.back().first.compare(0,7,cmd,0,7)==0){
+            queue.back().first=cmd;return;
+        }
+        if(cmd.starts_with("delta:")&&!queue.empty()&&queue.back().second==target&&queue.back().first.starts_with("delta:")){
+            queue.back().first=cmd;return;
+        }
         if(queue.size()<32) queue.emplace_back(cmd,target);
     }
+    bool backgroundOn=false;
+    std::string propState="null";
+    int propCount=0;
     bool gpuPick=false;
     int pickFilter=0;
     bool Matches(const Entity& e){
@@ -200,9 +224,14 @@ namespace Picker
     }
     bool gameLine=true,muted=false;
     int opacity=100,lineWidth=33,pickRGB=0x39f3da,hoverRGB=0xffd265;
-    struct Edit { int id; uint64_t generation; bool hidden; };
-    using Batch=std::vector<Edit>;
-    std::vector<Batch> undo,redo;
+    bool Change(Entity&,bool,int,bool scenery=false);
+#include "EditHistory.inl"
+    int actorTarget=0,actorSource=0;
+    std::string actorChoices="[]";
+    int handleMode=0;
+    bool worldSpace=false;
+    float steps[3]{};
+    std::string treeJson="[]";
     std::string lineInfo="实体描边 · 等待点选";
     extern int liveMode;
     std::string savedPaths;
@@ -212,7 +241,7 @@ namespace Picker
         auto flag=[](bool v)->std::string{return v?"true":"false";};
         std::unordered_map<int,int> ranks;
         for(size_t i=0;i<alternatives.size();++i)ranks.emplace(alternatives[i].id,int(i)+1);
-        std::string json="{\"mode\":"+flag(mode)+",\"gameLine\":"+flag(gameLine)+",\"gpuPick\":"+flag(gpuPick)+",\"filter\":"+std::to_string(pickFilter)+",\"saveToken\":"+std::to_string(saveToken)+",\"paths\":"+quote(savedPaths)+",\"muted\":"+flag(muted)+",\"undo\":"+std::to_string(undo.size())+",\"redo\":"+std::to_string(redo.size())+",\"lineInfo\":"+quote(muted?"已暂时隐藏描边":lineInfo)+",\"liveMode\":"+std::to_string(liveMode)+",\"status\":"+quote(status)+",\"items\":[";
+        std::string json="{\"mode\":"+flag(mode)+",\"gameLine\":"+flag(gameLine)+",\"actor\":"+std::to_string(actorTarget)+",\"actorSource\":"+std::to_string(actorSource)+",\"actorChoices\":"+actorChoices+",\"tree\":"+treeJson+",\"world\":"+flag(worldSpace)+",\"steps\":["+std::to_string(steps[0])+","+std::to_string(steps[1])+","+std::to_string(steps[2])+"],\"handleMode\":"+std::to_string(handleMode)+",\"backgroundOn\":"+flag(backgroundOn)+",\"transform\":"+propState+",\"propCount\":"+std::to_string(propCount)+",\"gpuPick\":"+flag(gpuPick)+",\"filter\":"+std::to_string(pickFilter)+",\"saveToken\":"+std::to_string(saveToken)+",\"paths\":"+quote(savedPaths)+",\"muted\":"+flag(muted)+",\"undo\":"+std::to_string(undo.size())+",\"redo\":"+std::to_string(redo.size())+",\"lineInfo\":"+quote(muted?"已暂时隐藏描边":lineInfo)+",\"liveMode\":"+std::to_string(liveMode)+",\"status\":"+quote(status)+",\"items\":[";
         bool first=true;
         for(auto& [id,e]:entities) {
             bool candidate=ranks.contains(id);
@@ -224,8 +253,9 @@ namespace Picker
                 +",\"selected\":"+flag(selected.contains(id))+",\"visible\":"+flag(e.visible)
                 +",\"locked\":"+flag(e.locked)+",\"blocked\":"+flag(e.blocked)+",\"candidate\":"+flag(candidate)+",\"rank\":"+std::to_string(candidate?ranks.at(id):0)+"}";
         }
+        json+="]}";
         std::lock_guard lock(bridge);
-        state=json+"]}";
+        if(state!=json){state.swap(json);++stateRevision;}
     }
 #include "PickerViewport.inl"
     struct View {
@@ -306,34 +336,36 @@ namespace Picker
         e.visible=Value(r,boundsMethod,e.bounds);
     }
     bool Scan(int mask) {
-        std::set<int> live;
+        // Mark in place so the common scan needs no temporary tree of every renderer.
+        static uint64_t scanNumber=0;
+        const auto pass=++scanNumber;
         auto begin=GetTickCount64();
         if(!Each(rendererType,[&](void* r,void* go){
             int id=GetId(r);
             if(!id) return;
-            live.insert(id);
             FrameObjects::Observe(id,r);
             auto it=entities.find(id);
             if(it!=entities.end() && it->second.root.get()!=r) {
-                entities.erase(it); selected.erase(id); ForgetCandidates();
+                entities.erase(it);it=entities.end(); selected.erase(id); ForgetCandidates();
             }
-            auto [pos,fresh]=entities.try_emplace(id,r);
-            auto& e=pos->second;
+            const bool fresh=it==entities.end();
+            auto& e=fresh?entities.try_emplace(id,r).first->second:it->second;
+            e.seenInScan=pass;
             Update(e,r,mask);
             if(!fresh && !selected.contains(id) && !e.hidden&&!e.locked) return;
             e.name=GetName(go);
-            if(e.name=="GakuSRM.WorldContour"){live.erase(id);return;}
+            if(e.name=="GakuSRM.Picture"||e.name=="GakuSRM.WorldContour"){entities.erase(id);return;}
             e.parent=GetParentName(go);
             e.blocked=IsProtectedName(e.name) || IsProtectedName(e.parent);
             auto m=g_nameMap.find(e.name);
-            e.label=m!=g_nameMap.end() && !m->second.second.empty()?m->second.second:ModelLabel(e.name);
+            if(!e.name.starts_with("GakuSRM.Copy_")||e.label.empty())e.label=m!=g_nameMap.end() && !m->second.second.empty()?m->second.second:ModelLabel(e.name);
             auto cls=objectClassOf ? objectClassOf(r):nullptr;
             e.type=cls && classNameOf ? classNameOf(cls):"Renderer";
         })) return false;
-        std::erase_if(entities,[&](auto& pair){return !live.contains(pair.first);});
-        std::erase_if(selected,[&](int id){return !live.contains(id);});
-        if(std::any_of(hits.begin(),hits.end(),[&](auto& h){return !live.contains(h.id);})) ForgetCandidates();
-        std::erase_if(alternatives,[&](auto h){return !live.contains(h.id)||!entities.at(h.id).visible;});
+        std::erase_if(entities,[&](auto& pair){return pair.second.seenInScan!=pass;});
+        std::erase_if(selected,[&](int id){return !entities.contains(id);});
+        if(std::any_of(hits.begin(),hits.end(),[&](auto& h){return !entities.contains(h.id);})) ForgetCandidates();
+        std::erase_if(alternatives,[&](auto h){return !entities.contains(h.id)||!entities.at(h.id).visible;});
         scanned=GetTickCount64();
         if(scanned-begin>=16) Log("[Pick] slow scan %zu renderers %llu ms",entities.size(),scanned-begin);
         return true;
@@ -458,9 +490,9 @@ namespace Picker
         Report(std::to_string(index+1)+"/"+std::to_string(hits.size())+
             " 网格 "+entities.at(h.id).name+" #"+std::to_string(h.id));
     }
-    bool Change(Entity& e,bool show,int mask) {
+    bool Change(Entity& e,bool show,int mask,bool scenery) {
         void* r=e.root.get();
-        if(!r || !setter || (!show&&e.locked) || (show && !e.hidden) || (!show && e.blocked && !g_ignoreProtection.load())) return false;
+        if(!r || !setter || (!show&&e.locked) || (show && !e.hidden) || (!show && !scenery && e.blocked && !g_ignoreProtection.load())) return false;
         bool before=false,after=false;
         if(!Value(r,enabledMethod,before) || before==show) return false;
         void* args[]={&show};
@@ -468,31 +500,11 @@ namespace Picker
         if(!Value(r,enabledMethod,after) || after!=show) return false;
         Log("[Pick] %s renderer=%d",show?"show":"hide",GetId(r));
         e.hidden=!show;
+        e.autoHidden=false;
         Update(e,r,mask);
         return true;
     }
-    void Remember(Batch batch){
-        if(batch.empty())return;
-        redo.clear();
-        if(undo.size()>=32)undo.erase(undo.begin());
-        undo.push_back(std::move(batch));
-    }
-    void Replay(bool reverse,int mask){
-        auto& from=reverse?undo:redo;
-        auto& to=reverse?redo:undo;
-        if(from.empty()){Report("没有可用记录");return;}
-        Batch applied;
-        for(auto edit:from.back()){
-            auto it=entities.find(edit.id);
-            if(it==entities.end()||it->second.generation!=edit.generation)continue;
-            auto& e=it->second;
-            bool show=reverse?edit.hidden:!edit.hidden;
-            if(e.hidden==show&&Change(e,show,mask))applied.push_back(edit);
-        }
-        Report(std::string(reverse?"撤销 ":"重做 ")+std::to_string(applied.size())+"/"+std::to_string(from.back().size())+" 项");
-        from.pop_back();
-        if(!applied.empty())to.push_back(std::move(applied));
-    }
+
     // Traverse live Transform identities only on explicit user request.
     void Expand(int levels){
         if(selected.size()!=1){Report("请先单选一个部件");return;}
@@ -626,7 +638,6 @@ namespace Picker
             Report("已选当前类型 "+std::to_string(selected.size())+" 项，核对后可仅显示选中");return;
         }
         if(cmd=="savePaths"){Preset(true,target,{});return;}
-        if(cmd=="saved"){savedPaths.clear();saveToken=0;return;}
         if(cmd.starts_with("loadPaths:")){Preset(false,0,cmd.substr(10));return;}
         if(cmd=="undo"||cmd=="redo"){Replay(cmd=="undo",mask);return;}
         if(cmd=="expand"){Expand(std::clamp(target,1,8));return;}
@@ -685,7 +696,44 @@ namespace Picker
     std::atomic<uint64_t> textInputUntil{};
 #include "PickerKeys.inl"
 #include "UnityOutline.inl"
+#include "PhotoStudio.inl"
 #include "WorldOutline.inl"
+#include "Surface.inl"
+#include "Picture.inl"
+#include "Copies.inl"
+#include "Arrange.inl"
+#include "Layout.inl"
+#include "Actors.inl"
+#include "Handles.inl"
+#include "Monitor.inl"
+    void BindStudio(){
+        auto method=[](void* c,const char* n,int argc=0){return c?g_api.methodFromName(c,n,argc):nullptr;};
+        Surface::Bind();Picture::Bind();
+        replayTransform=Studio::ReplayTransform;
+        auto renderer=g_api.classFromName(coreModule,"UnityEngine","Renderer");
+        Copies::materials=method(renderer,"get_sharedMaterials");
+        if(!Copies::materials)Copies::materials=method(renderer,"GetSharedMaterialArray");
+        Copies::setMaterials=method(renderer,"set_sharedMaterials",1);
+        if(!Copies::setMaterials)Copies::setMaterials=method(renderer,"set_materials",1);
+        Copies::shared=method(renderer,"get_sharedMaterial");
+        Copies::subMeshes=method(meshClass,"get_subMeshCount");
+        Log("[Pick] copy batch=%p materials=%p setter=%p shared=%p subMeshes=%p",
+            staticBatch,Copies::materials,Copies::setMaterials,Copies::shared,Copies::subMeshes);
+        Arrange::inverse=method(g_transformClass,"get_worldToLocalMatrix");
+        auto& a=Studio::api;
+        a.flags=method(g_cameraClass,"get_clearFlags");
+        a.setFlags=method(g_cameraClass,"set_clearFlags",1);
+        a.color=method(g_cameraClass,"get_backgroundColor");
+        a.setColor=method(g_cameraClass,"set_backgroundColor",1);
+        a.child=method(g_transformClass,"GetChild",1);
+        const char* fields[]={"localPosition","localEulerAngles","localScale"};
+        for(int i=0;i<3;++i){
+            a.read[i]=method(g_transformClass,(std::string("get_")+fields[i]).c_str());
+            a.write[i]=method(g_transformClass,(std::string("set_")+fields[i]).c_str(),1);
+        }
+    }
+
+
 #include "PickerOverlay.inl"
 #include "InstanceCapture.inl"
 #include "PixelPick.inl"
@@ -695,7 +743,9 @@ namespace Picker
     }
     void Run() {
         struct PresentOnExit { ~PresentOnExit(){Overlay::Pump();} } pump;
+        Studio::Poll();Actors::Poll();Surface::Poll();Picture::Poll();
         auto now=GetTickCount64();
+        ModelMonitor::UpdateSnapshot(now);
         std::vector<std::pair<std::string,int>> work;
         {std::lock_guard lock(bridge);work.swap(queue);}
         auto down=[](int k){return !!(GetAsyncKeyState(k)&0x8000);};
@@ -703,25 +753,71 @@ namespace Picker
         try {Seg::Poll(win);}catch(...){Seg::Cancel("分割中止，无法分配资源");}
         bool ctrl=down(VK_CONTROL),add=down(VK_SHIFT);
         static unsigned last{};
-        unsigned keys=down(VK_RBUTTON)|(down('J')<<1)|(down('H')<<2)|PickerKeys::Legacy(down)|(down(VK_DELETE)<<4)|(down('K')<<5)|(down('L')<<6)|(down('Z')<<8)|(down('Y')<<9)|(down('0')<<10);
+        int mods=int(ctrl)|int(add)*2|int(down(VK_MENU))*4;
+        // Modifier release must not trigger another action on the same held key.
+        static bool held[256]{};
+        bool fresh[256]{};
+        for(int binding:PickerKeys::bindingsVK){
+            int vk=binding&255;if(!vk)continue;
+            bool active=down(vk);
+            fresh[vk]|=active&&!held[vk];held[vk]=active;
+        }
+        unsigned keys=down(VK_RBUTTON)|PickerKeys::Read([&](int vk){return fresh[vk];},mods)|(down(VK_DELETE)<<4);
         unsigned pressed=keys&~last;last=keys;
-        if(win && ctrl && !down(VK_MENU)) {
-            if((pressed&1792)&&!drag&&!(keys&1)&&now>=textInputUntil.load()&&!down(VK_LWIN)&&!down(VK_RWIN)){
-                GUITHREADINFO gui{sizeof(GUITHREADINFO)};
-                if(GetGUIThreadInfo(0,&gui)&&gui.hwndFocus==win){
-                    if((pressed&1024)&&!add)work.emplace_back("mute",0);
-                    else if((mode||!selected.empty()||!undo.empty()||!redo.empty())&&(pressed&768))
-                        work.emplace_back((pressed&512)||add?"redo":"undo",0);
-                }
-            }else if((pressed&128)&&!add&&!drag&&now>=textInputUntil.load())work.emplace_back(gameLine?"windowLine":"gameLine",0);
-            else if((pressed&64)&&!add&&!drag&&now>=textInputUntil.load())work.emplace_back("viewport",0);
-            else if((pressed&32)&&!add&&!drag&&now>=textInputUntil.load())work.emplace_back("segment",0);
-            else if((pressed&8)&&!add&&!drag&&now>=textInputUntil.load()) work.emplace_back("restore",0);
-            else if(pressed&4) work.emplace_back("toggle",0);
-            else if(pressed&2) work.emplace_back("next",0);
+        if(win&&(pressed&~17u)&&!drag&&!(keys&1)&&now>=textInputUntil.load()&&!down(VK_LWIN)&&!down(VK_RWIN)){
+            GUITHREADINFO gui{sizeof(GUITHREADINFO)};
+            if(GetGUIThreadInfo(0,&gui)&&gui.hwndFocus==win){
+                if((pressed&2048)&&selected.size()==1)work.emplace_back("duplicate",*selected.begin());
+                else if(pressed&1024)work.emplace_back("mute",0);
+                else if((mode||!selected.empty()||!undo.empty()||!redo.empty())&&(pressed&768))
+                    work.emplace_back((pressed&512)?"redo":"undo",0);
+                else if(pressed&128)work.emplace_back(gameLine?"windowLine":"gameLine",0);
+                else if(pressed&64)work.emplace_back("viewport",0);
+                else if(pressed&32)work.emplace_back("segment",0);
+                else if(pressed&8)work.emplace_back("restore",0);
+                else if(pressed&4)work.emplace_back("toggle",0);
+                else if(pressed&2)work.emplace_back("next",0);
+            }
         }
         PixelPick::Poll(!win||!work.empty()||drag||(pressed&17));
         std::erase_if(work,[](auto& item){
+            auto& cmd=item.first;
+            if(cmd=="saved"){savedPaths.clear();saveToken=0;Publish();return true;}
+            if(cmd=="monitor"){ModelMonitor::Set(item.second!=0);return true;}
+            if(cmd.starts_with("multi:")){Arrange::Begin(cmd,item.second);return true;}
+            if(cmd.starts_with("delta:")){Arrange::Delta(cmd,item.second);return true;}
+            if(cmd=="multiEnd"){
+                if(item.second==Arrange::multi.token)Arrange::Finish();
+                Publish();return true;
+            }
+            if(Arrange::multi.token)Arrange::Finish();
+            if(cmd.starts_with("keys:")){
+                bool ok=PickerKeys::Configure(cmd.substr(5));
+                if(!ok||item.second){Report(ok?"快捷键已更新":"快捷键冲突或保留键");Publish();}
+                return true;
+            }
+            if(cmd=="world"){worldSpace=item.second!=0;Publish();return true;}
+            if(cmd.size()==5&&cmd.starts_with("step")&&cmd[4]>='0'&&cmd[4]<='2'){
+                int k=cmd[4]-'0';
+                steps[k]=std::clamp(item.second,0,k==1?180000:10000)*.001f;
+                Publish();return true;
+            }
+            if(cmd=="treeClose"){treeJson="[]";Arrange::branches.clear();Publish();return true;}
+            if(cmd=="handles"){
+                handleMode=std::clamp(item.second,0,3);
+                if(!handleMode)Handles::Stop();
+                Report(handleMode?"右键拖动道具坐标轴，Shift 微调，Esc 取消":"三轴手柄已关闭");
+                Publish();return true;
+            }
+            if(cmd=="propBegin"||cmd=="propEnd"){gesture=cmd=="propBegin"?++sequence:0;return true;}
+            if((cmd.starts_with("prop")&&cmd.size()>7&&cmd[6]=='=')||cmd=="resetBackdrop"||cmd=="resetProps"||
+               (cmd.size()==7&&cmd.starts_with("prop")&&(cmd.back()=='+'||cmd.back()=='-'))){
+                if(cmd=="resetBackdrop"){Picture::active.reset();Report(Studio::RestoreBackground()?"已结束纯色背景":"还原背景失败，请重试");}
+                else if(cmd=="resetProps")Studio::ResetProps(item.second);
+                else Studio::Adjust(cmd,item.second);
+                Studio::SyncValues();
+                Publish();return true;
+            }
             if(item.first=="gpuPick"||item.first=="filter"){
                 if(item.first=="filter")pickFilter=std::clamp(item.second,0,2);
                 else gpuPick=item.second!=0;
@@ -771,12 +867,15 @@ namespace Picker
         RECT rc{};
         static int pressedHover=0;
         static POINT hoverPt{};
-        bool inside=win && GetCursorPos(&cursor) && ScreenToClient(win,&cursor) &&
+        bool inside=win && GetCursorPos(&cursor) && !ModelMonitor::Covers(cursor) && ScreenToClient(win,&cursor) &&
             GetClientRect(win,&rc) && PtInRect(&rc,cursor);
         bool track=inside||(gameLine&&win&&!selected.empty());
         if(!inside || down(VK_MENU)){drag=false;hover=0;pressedHover=0;if(!track)Overlay::Hide();}
         bool click=false,box=false;
-        if(inside && !down(VK_MENU) && (pressed&1)) {
+        bool handled=Handles::Tick(win,inside&&!muted&&!drag&&!down(VK_MENU)&&now>=textInputUntil.load(),
+                                   cursor,pressed&1,keys&1,add,down(VK_ESCAPE));
+        if(handled){hover=0;pressedHover=0;}
+        if(!handled && inside && !down(VK_MENU) && (pressed&1)) {
             if(mode){
                 start=cursor;drag=true;
                 pressedHover=(now-painted<300 && abs(hoverPt.x-cursor.x)+abs(hoverPt.y-cursor.y)<=3)?hover:0;
@@ -789,11 +888,11 @@ namespace Picker
             click=!box;
         }
         bool action=click || box || !work.empty();
-        bool refresh=(mode || !selected.empty() || !entities.empty()) && now-scanned>=1500;
+        bool refresh=(mode || backgroundOn || !selected.empty() || !entities.empty()) && now-scanned>=1500;
         // A moving background under the cursor used to force a second full-depth mask.
         bool follow=selected.size()==1&&entities.contains(*selected.begin())&&
             entities.at(*selected.begin()).type=="SkinnedMeshRenderer"&&findById;
-        bool preview=!muted&&inside&&mode&&(!follow||add);
+        bool preview=!handled&&!muted&&inside&&mode&&(!follow||add);
         bool draw=!muted&&track && (mode || !selected.empty()) && now-painted>=(findById?(follow&&!preview&&!drag?300u:50u):220u);
         if(!muted&&follow&&!preview&&hover)draw=true;
         if(draw&&!findById)refresh=true;
@@ -807,7 +906,7 @@ namespace Picker
             auto traceStart=std::chrono::steady_clock::now();
             bool reuse=click&&work.empty()&&!refresh&&findById&&mode&&!entities.empty()&&now-scanned<500;
             // No scene enumeration on passive tracking outside picker mode.
-            if(!action && !mode && alternatives.empty() && findById) {
+            if(!action && !mode && !backgroundOn && alternatives.empty() && findById) {
                 std::erase_if(entities,[&](auto& pair){
                     auto& e=pair.second;
                     if(!e.hidden && !e.locked && !selected.contains(pair.first)) return false;
@@ -822,8 +921,38 @@ namespace Picker
                 ForgetCandidates();selected.clear();hover=0;
                 Report("无法枚举 Renderer");Publish();Overlay::Hide();return;
             }
+            if(!Copies::owned.empty())Copies::Prune();
+            if(refresh&&backgroundOn)Studio::RefreshBackground(view.mask);
             if(firstAction){Log("[Pick] scan returned %zu renderers",entities.size());firstAction=false;}
-            for(auto& [cmd,target]:work) Command(cmd,target,view.mask);
+            for(auto& [cmd,target]:work){
+                if(cmd.starts_with("tint:")||cmd=="surfaceReset"||cmd=="surfaceAll"){Surface::Command(cmd,target);continue;}
+                if(cmd=="picture"){Picture::Show(target);continue;}
+                if(cmd.starts_with("actorAt:")){
+                    int key=0;auto end=cmd.data()+cmd.size();auto r=std::from_chars(cmd.data()+8,end,key);
+                    if(r.ec==std::errc{}&&r.ptr==end&&key)Actors::Arm(target,key);
+                    continue;
+                }
+                if(cmd=="actorArm"){Actors::Arm(target);continue;}
+                if(cmd=="actorOff"){Actors::Disarm();Report("已退出角色编辑，保留当前变换");continue;}
+                if(cmd=="actorReset"||cmd=="actorAll"){Actors::Reset(cmd=="actorAll");continue;}
+                if(cmd.starts_with("pose:")){Actors::Move(cmd,target);continue;}
+                if(cmd=="duplicate"){Copies::Duplicate(target,view.mask);continue;}
+                if(cmd=="dropCopy"){Copies::Remove(target);continue;}
+                if(cmd=="tree"){Arrange::Tree();continue;}
+                if(cmd=="branch"){Arrange::Select(target);continue;}
+                if(cmd.starts_with("nudge")){Arrange::Nudge(cmd);continue;}
+                if(cmd=="saveLayout"){Studio::SaveLayout(target);continue;}
+                if(cmd.starts_with("layout:")){
+                    Studio::LoadLayout(cmd.substr(7),view.mask);
+                    if(Picture::active&&Studio::background&&!Studio::Same(Studio::background->applied,{0,0,0,1}))Picture::active.reset();
+                    continue;
+                }
+                if(cmd=="backdrop"){if(Studio::Photo("photoKeep",view.mask,target))Picture::active.reset();continue;}
+                if(cmd=="restore"&&backgroundOn)Studio::RestoreBackground();
+                if(cmd=="photoModel"&&!selected.contains(target)){Report("选择已改变，取消清场");continue;}
+                if(cmd=="photoModel"||cmd=="photoHide"||cmd=="photoKeep")Studio::Photo(cmd,view.mask);
+                else Command(cmd,target,view.mask);
+            }
             if((click || box) && (!open||!view.canProject)){
                 selected.clear();ForgetCandidates();Report("主相机或投影接口不可用，已取消选择");
             }
@@ -871,8 +1000,9 @@ namespace Picker
             }
             if(action && GetTickCount64()-now>=16)
                 Log("[Pick] slow action %llu ms",GetTickCount64()-now);
+            Studio::SyncValues();
             Publish();
-            if(undo.empty()&&redo.empty()&&!mode && selected.empty() && alternatives.empty() && std::none_of(entities.begin(),entities.end(),[](auto& p){return p.second.hidden||p.second.locked;})){
+            if(Arrange::branches.empty()&&Copies::owned.empty()&&undo.empty()&&redo.empty()&&!mode && selected.empty() && alternatives.empty() && std::none_of(entities.begin(),entities.end(),[](auto& p){return p.second.hidden||p.second.locked;})){
                 entities.clear();ForgetCandidates();
             }
         }
@@ -911,14 +1041,22 @@ namespace Picker
         Overlay::Submit(std::move(snapshot));
     }
     void Stop() {
-        PickerKeys::Stop();
+        ModelMonitor::Stop();Arrange::Finish();PickerKeys::Stop();
         PixelPick::Stop();
+        Picture::active.reset();Surface::Reset(0);Actors::Reset(true);
+        Studio::Stop();
         Seg::preparing=false;
         if(Seg::job.valid())Seg::job.wait();
+        Handles::Stop();gesture=0;handleMode=0;
         Overlay::Stop();WorldLine::Release();
+        Copies::Prune(true);Arrange::branches.clear();treeJson="[]";
         Readback::Clear();
         if(!findById && !entities.empty()) Scan(-1);
         for(auto& [id,e]:entities) if(e.hidden) Change(e,true,-1);
         entities.clear();undo.clear();redo.clear();selected.clear();ForgetCandidates();
+        mode=false;drag=false;hover=0;actorChoices="[]";actorSource=0;
+        savedPaths.clear();saveToken=0;propState="null";propCount=0;
+        {std::lock_guard lock(bridge);queue.clear();}
+        Publish();
     }
 }

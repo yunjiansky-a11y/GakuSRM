@@ -74,14 +74,18 @@ bool Tint(void* mat,bool picked){
     float c[]={((rgb>>16)&255)/255.f,((rgb>>8)&255)/255.f,(rgb&255)/255.f,1.f};
     return One(mat,api.colour,c);
 }
-const char* Create(Part& p,void* source,void* parent,bool picked){
+const char* Create(Part& p,void* source,void* parent,bool picked,int pictureLayer=-1){
     auto src=Invoke(source,ownerMethod,nullptr);
     int layer=0;
     if(!src||!Value(src,layerMethod,layer))return "目标图层";
+    if(pictureLayer>=0)layer=pictureLayer;
     p.source.emplace(source);
     void* shader=nullptr;
     const char* shaderName=nullptr;
-    for(auto name:{"Universal Render Pipeline/Unlit","Unlit/Color","Sprites/Default"}){
+    const char* choices[]={"Universal Render Pipeline/Unlit","Unlit/Color","Sprites/Default"};
+    const char* images[]={"Unlit/Texture","Universal Render Pipeline/Unlit","Sprites/Default"};
+    for(int i=0;i<3;++i){
+        auto name=pictureLayer>=0?images[i]:choices[i];
         void* a[]={g_api.stringNew(name)};
         auto s=a[0]?Invoke(nullptr,api.shader,a):nullptr;
         bool ok=true;
@@ -91,10 +95,10 @@ const char* Create(Part& p,void* source,void* parent,bool picked){
     auto mat=allocate(api.materialClass);
     if(!mat||!One(mat,api.materialCtor,shader))return "创建材质";
     p.material.emplace(mat);
-    if(!Tint(mat,picked))return "设置颜色";
+    if(pictureLayer<0&&!Tint(mat,picked))return "设置颜色";
     p.picked=picked;p.rgb=picked?pickRGB:hoverRGB;
     auto go=allocate(g_api.gameObjectClass);
-    auto label=g_api.stringNew("GakuSRM.WorldContour");
+    auto label=g_api.stringNew(pictureLayer>=0?"GakuSRM.Picture":"GakuSRM.WorldContour");
     if(!go||!label||!One(go,api.ctor,label))return "创建描边节点";
     p.child.emplace(go);
     bool off=false;

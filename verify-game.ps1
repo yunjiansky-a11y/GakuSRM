@@ -41,7 +41,7 @@ while((Get-Date) -lt $end) {
         $reader=[IO.StreamReader]::new($stream)
         $fresh=$reader.ReadToEnd()
     } finally {$stream.Dispose()}
-    if($fresh -match '\[SRM\] api ready=1' -and $fresh -match '\[SRM\] tick alive 15s preview\.20') {
+    if($fresh -match '\[SRM\] api ready=1' -and $fresh -match '\[SRM\] tick alive 15s 0\.4\.0') {
         $fresh -split '\r?\n' | Where-Object {$_ -match '\[Pick\]|api ready=|invoke|scene scan|scene array|tick alive|items=|exception'}
         Write-Host '本次启动已连续进入 Tick 至少 15 秒。请在游戏里验证场景列表、点选和恢复。'
         return

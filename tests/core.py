@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile,subprocess
 base=Path(__file__).resolve().parents[1]
 s=(base/'src/InstancePicker.inl').read_text()
+s=s.replace('#include "EditHistory.inl"',(base/'src/EditHistory.inl').read_text())
 s=s[:s.index('    HWND GameWindow()')]+'}\n'
 s=s[:s.index('    void *coreModule')]+s[s.index('    template<class F>'):]
 mock=r'''
@@ -172,7 +173,16 @@ int main(){
     assert(mixed.size()==1 && mixed[0].id==8 && view.uncertain && view.unknown[0].id==-5);
     b.enabled=false;Scan(-1);view.geometry.clear();
     assert(Trace(view,{25,50}).empty() && view.uncertain && view.unknown.size()==1);
+    actorTarget=actorSource=-5;actorChoices="[[42,\"Rig\",3]]";
     alternatives=view.unknown;selected.clear();Publish();
+    assert(State().find("\"actor\":-5,\"actorSource\":-5,\"actorChoices\":[[42,\"Rig\",3]]")!=std::string::npos);
+    auto rev=stateRevision*8;
+    assert(State(rev)==R"({"unchanged":true})");
+    Publish();assert(State(rev).size()==18);
+    assert(State(rev,true).find("\"monitor\":true")!=std::string::npos);
+    assert(State(rev,false,1).find("\"keyWarnings\":1")!=std::string::npos);
+    assert(State(rev+3,true,1).size()==18);
+    actorTarget=actorSource=0;actorChoices="[]";
     assert(State().find("\"candidate\":true")!=std::string::npos);
     Command("candidate",8,-1);assert(selected.empty());
     Command("candidate",-5,-1);assert(selected.contains(-5)&&a.enabled);

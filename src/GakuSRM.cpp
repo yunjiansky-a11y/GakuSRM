@@ -1,7 +1,8 @@
-// GakuSMM — GakuLoader scene model manager panel page.
+// GakuSRM — GakuLoader scene model manager panel page.
 // Independent IL2CPP scene scan (FindObjectsOfType(Type, includeInactive)),
 // naming-rule based folder tree, hide/restore via GameObject.SetActive.
 
+#include <charconv>
 #include "GakuPlugin.h"
 #include "GakuPluginMetadata.h"
 #include "GakuWebPanel.h"
@@ -246,7 +247,7 @@ namespace
         aliveMethod=g_api.methodFromName(objectClass,"op_Implicit",1);
         if(!unboxValue) return false;
         findById=Exact(module,objectClass,"FindObjectFromInstanceID",{"Int32"});
-        Log("[SRM] preview.20 method-first invoke, no GCHandle, lookup=%p",findById);
+        Log("[SRM] 0.4.0 method-first invoke, no GCHandle, lookup=%p",findById);
         g_api.findAll=Exact(module,objectClass,"FindObjectsOfType",{"Type","Boolean"});
         if (!g_api.findAll) g_api.findAll=g_api.methodFromName(objectClass,"FindObjectsOfType",2);
         g_api.getName = g_api.methodFromName(objectClass, "get_name", 0);
@@ -866,7 +867,16 @@ namespace
 		bool ok = true;
 		std::string message;
 
-		if (method == "picker.state") payload=Picker::State();
+		if (method == "picker.state") {
+            payload=Picker::State(JsonInt(request,"revision"),Picker::ModelMonitor::window.load()!=nullptr,
+                Picker::PickerKeys::Warnings());
+        }
+        else if(method=="picker.image"){
+            // Size probes must not append the same data twice.
+            if(responseJson&&responseCapacity>=128)
+                ok=Picker::Picture::Receive(int(JsonInt(request,"token")),int(JsonInt(request,"offset")),JsonString(request,"data"));
+            payload=ok?"{}":R"({"message":"invalid image chunk"})";
+        }
         else if (method == "picker.command") {
             auto cmd=JsonString(request,"action");
 
@@ -941,9 +951,10 @@ namespace
 		response += ok ? "true" : "false";
 		response += ok ? ",\"result\":" : ",\"error\":";
 		response += payload + '}';
-		if (requiredBytes) *requiredBytes = static_cast<uint32_t>(response.size() + 1);
-		if (!responseJson || responseCapacity < response.size() + 1) return GAKU_E_SIZE;
+		if (requiredBytes) *requiredBytes = method=="picker.image"?128:static_cast<uint32_t>(response.size() + 1);
+		if (!responseJson || responseCapacity < response.size() + 1 || (method=="picker.image"&&responseCapacity<128)) return GAKU_E_SIZE;
 		if(method=="picker.command") Picker::Queue(message,(int)JsonInt(request,"target"));
+        if(method=="picker.image")memset(responseJson,0,128);
         memcpy(responseJson, response.c_str(), response.size() + 1);
 		return GAKU_OK;
 	}
@@ -1266,7 +1277,7 @@ namespace
 				void* go = raw[i];
 				if (!go) continue;
 				const std::string name = GetName(go);
-				if (name.empty() || name=="GakuSRM.CanvasOutline" || name=="GakuSRM.OutlineChild" || name=="GakuSRM.WorldContour") continue;
+				if (name.empty() || name=="GakuSRM.CanvasOutline" || name=="GakuSRM.OutlineChild" || name=="GakuSRM.Picture" || name=="GakuSRM.WorldContour" || name.starts_with("GakuSRM.Copy_")) continue;
 				const bool isModel = name.rfind("mdl_", 0) == 0;
 				const bool isLight = name.find("light") != std::string::npos || name.find("Light") != std::string::npos;
 				const bool inOriginalList = isModel || isLight;
@@ -1351,7 +1362,7 @@ namespace
 					cursor.y >= origin.y && cursor.y <= origin.y + client.bottom;
 			}
 			const bool rightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-			if (!Picker::mode && !(GetAsyncKeyState(VK_CONTROL)&0x8000) && Picker::GameWindow() && inside && rightDown && panelVisible && g_worldToScreen)
+			if (!Picker::ModelMonitor::Covers(cursor) && !Picker::mode && !(GetAsyncKeyState(VK_CONTROL)&0x8000) && Picker::GameWindow() && inside && rightDown && panelVisible && g_worldToScreen)
             {
                 const int moved=hasLast ? abs(cursor.x-lastCursor.x)+abs(cursor.y-lastCursor.y):100;
                 if(moved>2) {
@@ -1389,7 +1400,7 @@ namespace
 		}
 		if(!passed && now-started>=std::chrono::seconds(15)){
             passed=true;
-            Log("[SRM] tick alive 15s preview.20");
+            Log("[SRM] tick alive 15s 0.4.0");
         }
         if (requestIds.empty()) return;
         for (int id : requestIds)
@@ -1608,7 +1619,7 @@ namespace
 	const GakuPluginMetadataV1 kMetadata = {
 		GAKU_METADATA_ABI_VERSION, sizeof(GakuPluginMetadataV1),
 		"yunjiansky-a11y", 1, 0, kMaintainers,
-		"", "preview",
+		"", "stable",
 		"场景模型管理：命名分类、搜索、隐藏/恢复、Ctrl+右键点选、Ctrl+H 显隐、Ctrl+8 恢复",
 		2, 0, kSummaries,
 		"https://github.com/yunjiansky-a11y/GakuSRM",
@@ -1635,7 +1646,7 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
 	if (!output) return GAKU_E_INVALID_ARGUMENT;
 	if (outputSize < sizeof(GakuPluginDescriptor)) return GAKU_E_SIZE;
 	const GakuPluginDescriptor descriptor{GAKU_ABI_VERSION, sizeof(GakuPluginDescriptor),
-		"gakusrm", "GakuSRM", "0.3.4-preview.20",
+		"gakusrm", "GakuSRM", "0.4.0",
 		Activate, RuntimeReady, Tick, nullptr, DesktopUi, Shutdown};
 	*output = descriptor;
 	return GAKU_OK;

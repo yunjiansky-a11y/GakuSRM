@@ -878,10 +878,11 @@ namespace
             payload=ok?"{}":R"({"message":"invalid image chunk"})";
         }
         else if (method == "picker.command") {
-            auto cmd=JsonString(request,"action");
-
-            // Enqueue only when the host actually receives the response.
-            message=cmd;
+            // Both possible replies fit in 128 bytes. A size probe never enqueues.
+            if(responseJson&&responseCapacity>=128){
+                ok=Picker::Queue(JsonString(request,"action"),int(JsonInt(request,"target")));
+                if(!ok)payload=R"({"code":"picker_queue_full"})";
+            }
         }
         else if (method == "scene.list")
 		{
@@ -951,10 +952,12 @@ namespace
 		response += ok ? "true" : "false";
 		response += ok ? ",\"result\":" : ",\"error\":";
 		response += payload + '}';
-		if (requiredBytes) *requiredBytes = method=="picker.image"?128:static_cast<uint32_t>(response.size() + 1);
-		if (!responseJson || responseCapacity < response.size() + 1 || (method=="picker.image"&&responseCapacity<128)) return GAKU_E_SIZE;
-		if(method=="picker.command") Picker::Queue(message,(int)JsonInt(request,"target"));
-        if(method=="picker.image")memset(responseJson,0,128);
+		const bool fixedReply=method=="picker.image"||method=="picker.command";
+        auto bytes=static_cast<uint32_t>(response.size()+1);
+        if(fixedReply&&bytes<128)bytes=128;
+        if(requiredBytes)*requiredBytes=bytes;
+        if(!responseJson||responseCapacity<bytes)return GAKU_E_SIZE;
+        if(fixedReply)memset(responseJson,0,bytes);
         memcpy(responseJson, response.c_str(), response.size() + 1);
 		return GAKU_OK;
 	}

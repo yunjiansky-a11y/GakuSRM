@@ -52,6 +52,14 @@ s=s.replace('#include "PickerViewport.inl"',(base/'src/PickerViewport.inl').read
 rb=(base/'src/StaticReadback.inl').read_text()
 rb=rb[:rb.index('    void Bind(')]+rb[rb.index('    struct Entry'):]
 s=s.replace('#include "StaticReadback.inl"',rb)
+# Exercise the production command branch and buffer sizing without Windows services.
+web=(base/'src/GakuSRM.cpp').read_text()
+handler=web[web.index('GakuStatus WebHandleMessage('):]
+rpc='using GakuStatus=int; constexpr int GAKU_OK=0,GAKU_E_SIZE=-3,GAKU_E_INVALID_ARGUMENT=-1;\n'
+rpc+=web[web.index('long long JsonInt('):web.index('std::vector<int> JsonIds(')]
+rpc+=handler[:handler.index('if (method == "picker.state")')]
+rpc+=handler[handler.index('else if (method == "picker.command")')+5:handler.index('else if (method == "scene.list")')]
+rpc+=handler[handler.index('std::string response ='):handler.index('return GAKU_OK;')]+ 'return GAKU_OK;}\n'
 test=r'''
 using namespace Picker;
 template<class T>struct Array{
@@ -125,6 +133,25 @@ template<class T> bool Value(void* o,void* m,T& out,void** args){
     return false;
 }
 int main(){
+    const char* request=R"({"id":123,"method":"picker.command","params":{"action":"remove","target":-5}})";
+    char response[129]{};uint32_t size=0;
+    assert(WebHandleMessage(nullptr,request,0,nullptr,&size)==GAKU_E_SIZE&&size==128);
+    assert(WebHandleMessage(nullptr,request,127,response,&size)==GAKU_E_SIZE&&queue.empty());
+    assert(WebHandleMessage(nullptr,request,128,response,&size)==GAKU_OK&&queue.size()==1&&queue.back().second==-5);
+    assert(strstr(response,R"("ok":true)"));
+    queue.clear();
+    for(int i=0;i<32;++i)assert(Queue("remove",i));
+    assert(WebHandleMessage(nullptr,request,128,response,&size)==GAKU_OK);
+    assert(strstr(response,R"("ok":false)")&&strstr(response,"picker_queue_full"));
+    assert(!Queue("hide",1));
+    assert(Queue("multiEnd",22)&&Queue("propEnd",2)&&Queue("restore",0));
+    assert(!Queue("restore",0)&&queue.size()==35);
+    assert(queue.front().second==0&&queue.back().first=="restore");
+    queue.clear();
+    for(int i=0;i<100;++i)assert(Queue("delta:"+std::to_string(i),1));
+    assert(queue.size()==1&&queue.back().first=="delta:99");
+    queue.clear();
+    puts("PASS bounded command queue, recovery slots and delta coalescing");
     ownerMethod=&ownerMethod;setter=&setter;enabledMethod=&enabledMethod;rendererType=&rendererType;
     filterType=&filterType;componentMethod=&componentMethod;meshMethod=&meshMethod;
     g_getTransform=&g_getTransform;rendererMatrix=&rendererMatrix;
@@ -322,6 +349,6 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)/'core.cpp'
-    path.write_text(mock+s+test)
+    path.write_text(mock+s+rpc+test)
     subprocess.run(['g++','-std=c++20','-O1','-fsanitize=undefined',path,'-o',path.with_suffix('')],check=True)
     subprocess.run([path.with_suffix('')],check=True)

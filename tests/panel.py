@@ -75,6 +75,10 @@ with sync_playwright() as p:
     page.locator('#selected article').wait_for(timeout=2000)
     assert '#-5' in page.locator('#selected article').inner_text()
     assert page.locator('#selected img').count()==0
+    page.evaluate("""window.chrome.webview.dispatchEvent(new MessageEvent('message',{
+      data:{id:123,type:'response',ok:false,error:{code:'picker_queue_full'}}}))""")
+    page.locator('#queueWarning').click(timeout=2000)
+    assert page.locator('#queueWarning').is_hidden()
     page.locator('#entitySearch').fill('missing')
     assert page.locator('#selected article').count()==0
     for query in ('#-5','舞台','道具','IMG'):

@@ -32,6 +32,32 @@ try {
     try {& $setup -Plugins $plugins} catch {$blocked=$true}
     Check-Srm ($blocked -and !(Test-Path -LiteralPath $dll)) 'partial installation overwritten'
     Write-Host 'PASS clean install, upgrade, restore, incomplete install, audio and dictionary preservation'
+    $drive='SRM'+[guid]::NewGuid().ToString('N').Substring(0,6)
+    New-PSDrive -Name $drive -PSProvider FileSystem -Root $temp | Out-Null
+    try {
+        $game=Join-Path $temp '任意目录 [DMM] & Games'
+        [IO.Directory]::CreateDirectory($game)|Out-Null
+        $exe=Join-Path $game 'gakumas.exe'
+        $loader=Join-Path $game 'GakuLoader'
+        $pluginDir=Join-Path $loader 'plugins'
+        $installed=Join-Path $pluginDir 'GakuSRM.dll'
+        $blocked=$false
+        try {& $setup -GameRoot $game} catch {$blocked=$true}
+        Check-Srm ($blocked -and !(Test-Path -LiteralPath $loader)) 'accepted unrelated folder'
+        [IO.File]::WriteAllText($exe,'mock')
+        $blocked=$false
+        try {& $setup -GameRoot $exe} catch {$blocked=$true}
+        Check-Srm ($blocked -and !(Test-Path -LiteralPath $loader)) 'accepted missing loader'
+        [IO.Directory]::CreateDirectory($loader)|Out-Null
+        & $setup -GameRoot ($drive+':/任意目录 [DMM] & Games/gakumas.exe')
+        Check-Srm ((Get-FileHash -LiteralPath $installed).Hash -eq (Get-FileHash -LiteralPath (Join-Path $package 'dist/GakuSRM.dll')).Hash) 'wrong target'
+        $copy=Join-Path $game 'GakuSRM package'
+        Copy-Item -LiteralPath $package -Destination $copy -Recurse
+        & (Join-Path $copy 'install.ps1')
+        Check-Srm (Test-Path -LiteralPath (Join-Path $loader 'GakuSRM-backups')) 'auto location failed'
+        Check-Srm (!(Test-Path -LiteralPath (Join-Path $game 'GakuSRM.dll'))) 'wrote outside plugins'
+        Write-Host 'PASS mapped drive, Unicode, spaces, brackets, missing game/loader, exe, automatic path and backup'
+    } finally {Remove-PSDrive -Name $drive}
 } finally {
     if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Recurse -Force}
 }

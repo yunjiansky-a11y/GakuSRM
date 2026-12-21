@@ -171,13 +171,13 @@ tests/render_sync.py 模拟 60 帧相机移动、静止复用、线程检查、�
 
 ```powershell
 powershell -NoProfile -File .\install.ps1
-powershell -NoProfile -File .\verify-game.ps1
+.\verify-game.ps1 -GameRoot (Read-Host '游戏目录')
 ```
 
-默认插件目录为 E:\学偶\gakumas\GakuLoader\plugins。脚本在相邻的 GakuSRM-backups 下按时间备份。若快捷方式指向 DMM 等外部启动器，请用 -Shortcut 指定确切的 .lnk 路径。若安装后不能加载，请退出游戏，选择升级前已确认能正常运行的版本备份（例如 preview.3）。
+插件安装在所选游戏的 GakuLoader\plugins。验证脚本通过 -GameRoot 指定游戏目录。脚本在相邻的 GakuSRM-backups 下按时间备份。若快捷方式指向 DMM 等外部启动器，请用 -Shortcut 指定确切的 .lnk 路径。若安装后不能加载，请退出游戏，选择升级前已确认能正常运行的版本备份（例如 preview.3）。
 
 ```powershell
-powershell -NoProfile -File .\install.ps1 -RestoreFrom 'E:\学偶\gakumas\GakuLoader\GakuSRM-backups\时间目录'
+powershell -NoProfile -File .\install.ps1 -RestoreFrom "完整备份目录路径"
 ```
 
 回滚也先备份当前安装。只还原 DLL、index.html 和 picker.js。不要运行旧版卸载脚本来回滚。

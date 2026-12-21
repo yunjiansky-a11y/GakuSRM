@@ -187,15 +187,13 @@ namespace Overlay {
         if(!normal||!registered||!g_api.ready||GetCurrentThreadId()!=unityThread.load())return;
         if(!lastRender)Log("[Pick] render frame active");
         lastRender=ticks;
+        Actors::Maintain();
         if(!gameLine)Present();
     }
     void Pump(){
         ++ticks;
-        if(gameLine){
-            WorldLine::Sync(current);
-            return;
-        }
-        if(!current.owner)return;
+        if(gameLine)WorldLine::Sync(current);
+        if((gameLine||!current.owner)&&!Actors::Holding())return;
         static bool attempted=false;
         if(!attempted&&g_host&&g_host->queryService){
             attempted=true;
@@ -206,7 +204,7 @@ namespace Overlay {
                 registered=service.registerObserver(service.context,&binding)==GAKU_OK;
             Log("[Pick] render observer=%d (tick fallback enabled)",int(registered));
         }
-        if(!registered||!lastRender||ticks-lastRender>1)Present();
+        if(!gameLine&&current.owner&&(!registered||!lastRender||ticks-lastRender>1))Present();
     }
     void Stop(){
         if(registered){registered=false;service.unregisterObserver(service.context);}

@@ -211,7 +211,7 @@ void SyncValues(){
     if(it==entities.end()||it->second.type!="MeshRenderer"||it->second.locked)return;
     auto t=Transform(it->second);
     if(!t)return;
-    std::string json="{\"id\":"+std::to_string(id)+",\"values\":[";
+    std::string json="{\"id\":"+std::to_string(id)+",\"generation\":\""+std::to_string(it->second.generation)+"\",\"values\":[";
     for(int i=0;i<3;++i){
         Vec3 v{};
         if(!api.read[i]||!Value(t,api.read[i],v)||!Equal(v,v,i))return;

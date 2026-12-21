@@ -56,8 +56,10 @@ Node originalMat{223,"source"},privateMat{224,"instance"},externalMat{225,"exter
 void* activeMat=&originalMat;
 bool readFailure=false,ignoreDetach=false,failAfterAttach=false,refuseRestore=false;
 void* cloneMaterial=nullptr;
+Node* mockBone=nullptr;Node* secondBone=nullptr;
 void* Invoke(void* p,void* m,void**,bool* succeeded=nullptr){
     if(succeeded)*succeeded=true;
+    if(m==tag("bones"))return secondBone&&GetId(p)==203?secondBone:mockBone;
     if(m==tag("get_sharedMaterial")){
         if(readFailure){if(succeeded)*succeeded=false;return nullptr;}
         return p==&cloneNode?cloneMaterial:activeMat;
@@ -77,7 +79,7 @@ namespace GameLine{bool One(void*,void*,void*);}
 std::string savedPaths;
 int saveToken=0;
 std::string PathKey(Entity& e,std::unordered_map<int,std::string>&){
-    return e.root.p==&drum?"6162":e.root.p==&sky?"6364":"6566";
+    return e.root.p==&hair?"7777":e.root.p==&drum?"6162":e.root.p==&sky?"6364":"6566";
 }
 #include "../src/Silhouette.inl"
 bool worldSpace=false;
@@ -117,18 +119,28 @@ template<class T>bool Value(void*,void* m,T& out,void**){out=m==tag("HasProperty
 #include "../src/Surface.inl"
 #include "../src/Copies.inl"
 #include "../src/Arrange.inl"
-int actorTarget=0,actorSource=0;std::string actorChoices="[]";void* rootBone=nullptr;
+Node guest{401,"mdl_chr_guest"};Vec3 guestValues[3]={{},{},{1,1,1}};int handleMode=0,heldActors=0;bool actorRelative=false,actorHold=true;int actorTarget=0,actorSource=0;std::string actorChoices="[]";void* rootBone=nullptr;
 #include "../src/Actors.inl"
 #include "../src/PictureData.inl"
 #include "../src/Layout.inl"
+namespace Ink {
+struct E{int percent;bool automatic;};std::map<int,E> edits;
+int Count(E&){return 1;}
+bool Clear(int id){edits.erase(id);return true;}
+void Command(int,std::string){}
+}
+struct Bounds{Vec3 center,extents;};void* boundsMethod=tag("bounds");
+std::string& status=msg;
+#include "../src/SceneProject.inl"
 #include "../src/HandleMath.inl"
 template<class T>bool Value(void* obj,void* m,T& out){
+    if constexpr(std::is_same_v<T,Bounds>){out={{obj==&cloneNode?1.f:0.f,2,0},{0,1,0}};}
     if constexpr(std::is_same_v<T,Silhouette::Matrix>){out.a[12]=mismatch&&m==rendererMatrix?10:0;out.a[1]=-2;out.a[4]=1;out.a[10]=1;}
     using namespace Studio;
     if constexpr(std::is_same_v<T,int>)out=m==api.flags?flags:m==Copies::subMeshes?meshCount:children;
     if constexpr(std::is_same_v<T,bool>){if(m==staticBatch&&missingBatchValue)return false;out=m==tag("get_isSupported")||batched;}
     if constexpr(std::is_same_v<T,Color>)memcpy(&out,rgba,sizeof(out));
-    if constexpr(std::is_same_v<T,Vec3>)for(int i=0;i<3;i++)if(m==api.read[i])out=obj==&cloneNode?cloned[i]:vectors[i];
+    if constexpr(std::is_same_v<T,Vec3>)for(int i=0;i<3;i++)if(m==api.read[i])out=obj==&guest?guestValues[i]:obj==&cloneNode?cloned[i]:vectors[i];
     return true;
 }
 bool GameLine::One(void* o,void* m,void* v){
@@ -146,10 +158,10 @@ bool GameLine::One(void* o,void* m,void* v){
     if(m==destroy){assert(v==&cloneNode);cloneNode.alive=false;return true;}
     if(m==WorldLine::api.materialSet)singleSet=true;
     if(m==Copies::setMaterials&&failMaterial)return false;
-    assert(o==&cam||o==&drum||o==&cloneNode||o==&actor);
+    assert(o==&cam||o==&drum||o==&cloneNode||o==&actor||o==&guest);
     if(m==api.setFlags){if(rejectFlags)return false;flags=*static_cast<int*>(v);}
     if(m==api.setColor)memcpy(rgba,v,sizeof(rgba));
-    for(int i=0;i<3;i++)if(m==api.write[i])(o==&cloneNode?cloned[i]:vectors[i])=*static_cast<Vec3*>(v);
+    for(int i=0;i<3;i++)if(m==api.write[i])(o==&guest?guestValues[i]:o==&cloneNode?cloned[i]:vectors[i])=*static_cast<Vec3*>(v);
     return true;
 }
 int main(){
@@ -202,9 +214,153 @@ int main(){
     Actors::Arm(6);assert(Actors::Current()==&actor);
     Actors::Move("pose:00+",6);assert(vectors[0].x==.05f);
     Actors::Move("pose:20+",6);assert(vectors[2].x==1.05f&&vectors[2].z==1.05f);
+    Project::Parts();assert(Project::members.size()==2);
+    Project::Toggle(203,false,-1);assert(entities.at(203).hidden);
+    Project::Toggle(203,true,-1);assert(!entities.at(203).hidden);
+    Project::Save(7,false);auto project=savedPaths;assert(project.starts_with("P1;7777:"));
     Actors::Reset(false);assert(vectors[0].x==0&&vectors[2].x==1&&!actorTarget);
+    Project::Load(project+"bad",-1);assert(vectors[2].x==1);
+    Project::Load(project,-1);assert(vectors[2].x==1.05f&&vectors[0].x==.05f);
+    Project::Load(project,-1);assert(vectors[2].x==1.05f);
+    Actors::Reset(true);
+    puts("PASS project round trip, non-compounding scale, invalid input, part hide and restore");
     actor.parent=nullptr;Actors::Arm(6);assert(Actors::Current()==&actor);
     Actors::Move("pose:00+",6);Actors::Reset(false);assert(vectors[0].x==0);
+    // Photography: four renderers, three skins, two roots in a single controller.
+    {
+        Node rb{301,"Root_Body",&actor},rh{302,"Root_Hair",&actor},rf{303,"Root_Face",&actor};
+        Node face{304,"VLSkinningRenderer",&rf},extra{305,"Geo_HairProp",&rh};
+        Node bodyBone{306,"Spine",&rb},hairBone{307,"Head",&rb};
+        actor.name="hkne | CampusActorController[0]";
+        body.parent=&rb;hair.parent=&rh;
+        entities.emplace(304,Entity{&face,"MeshRenderer"});
+        entities.emplace(305,Entity{&extra,"SkinnedMeshRenderer"});
+        rootBone=tag("bones");mockBone=&hairBone;secondBone=&bodyBone;
+        for(int pick:{203,6,304}){
+            selected={pick};Actors::Arm(pick);
+            if(Actors::Current()!=&actor)std::cerr<<msg<<"\n";
+            assert(Actors::Current()==&actor&&actorTarget==pick);
+            Actors::Move("pose:00+",pick);assert(vectors[0].x==.05f);
+            Actors::Reset(false);assert(vectors[0].x==0);
+        }
+        selected={6};Actors::Arm(6);assert(Actors::Current()==&actor);Actors::Move("pose:00+",6);
+        for(int frame=1;frame<=60;++frame){
+            vectors[0]={frame*.01f,float(frame),3};
+            Actors::Poll();Actors::Maintain();
+            assert(actorTarget==6&&std::abs(vectors[0].x-.05f)<.0001f&&vectors[0].y==frame);
+        }
+        Actors::Move("pose:00+",6);assert(vectors[0].x==.1f);
+        assert(Actors::Write(0,{.4f,0,0},{.1f,0,0}));
+        assert(vectors[0].x==.4f&&vectors[0].y==60);
+        unsigned held=Actors::HeldAxes(0);
+        Vec3 dragStart=vectors[0];
+        assert(Actors::Write(0,{.4f,80,3},dragStart));
+        vectors[0].y=70;Actors::Poll();assert(vectors[0].y==80);
+        assert(Actors::CancelDrag(0,dragStart,held));
+        assert(Actors::HeldAxes(0)==1&&vectors[0].y==70);
+        vectors[0].z=8;
+        Actors::Reset(false);
+        assert(std::abs(vectors[0].x-.6f)<.0001f&&vectors[0].y==70&&vectors[0].z==8);
+        Actors::Arm(6);Actors::Move("pose:11+",6);Actors::Move("pose:20+",6);
+        vectors[1]={12,0,15};vectors[2]={1,1,1};Actors::Maintain();
+        assert(vectors[1].x==12&&vectors[1].y==5&&vectors[1].z==15&&vectors[2].x==1.05f);
+        Actors::Configure(false,false);vectors[1].y=30;Actors::Poll();assert(vectors[1].y==30&&actorTarget==6);
+        Actors::Reset(false);assert(vectors[1].y==30);
+        actorHold=true;vectors[0]={};vectors[1]={};
+        puts("PASS 60 animated frames, stable edited axes, panel + handle, release and restore");
+        selected={203};Actors::Arm(203);
+        Actors::Configure(true,true);
+        vectors[2]={1,2,.5f};
+        Actors::Move("pose:00+",203);Actors::Move("pose:11+",203);Actors::Move("pose:20+",203);
+        assert(vectors[2].x==1.05f&&vectors[2].y==2.1f&&vectors[2].z==.525f);
+        assert(heldActors==1);handleMode=1;Actors::Disarm();selected.clear();
+        assert(handleMode==0&&!actorTarget&&Actors::Holding());
+        for(int i=1;i<=60;i++){
+            vectors[0]={float(i),2,3};vectors[1].y=float(i*2);
+            vectors[2]={2,4,1};
+            Actors::Poll();Actors::Maintain();
+            assert(std::abs(vectors[0].x-i-.05f)<.0001f&&vectors[1].y==i*2+5);
+            assert(vectors[2].x==2.1f&&vectors[2].y==4.2f&&vectors[2].z==1.05f);
+        }
+        selected={304};Actors::Arm(304);assert(actorRelative&&heldActors==1);
+        Node guestBody{402,"Geo_Body",&guest},guestHair{403,"Geo_Hair",&guest};
+        entities.emplace(402,Entity{&guestBody,"SkinnedMeshRenderer"});
+        entities.emplace(403,Entity{&guestHair,"SkinnedMeshRenderer"});
+        selected={402};rootBone=nullptr;Actors::Arm(402);
+        assert(!actorRelative&&Actors::Current()==&guest);
+        Actors::Move("pose:00+",402);Actors::Disarm();assert(heldActors==2);
+        vectors[0].x=9;guestValues[0].x=8;Actors::Maintain();
+        assert(std::abs(vectors[0].x-9.05f)<.0001f&&guestValues[0].x==.05f);
+        selected={403};Actors::Arm(403);Actors::Reset(false);
+        assert(heldActors==1&&guestValues[0].x==8);
+        Actors::Reset(true);assert(!heldActors&&vectors[0].x==9&&vectors[2].y==4);
+        selected={402};Actors::Arm(402);Actors::Move("pose:00+",402);Actors::Disarm();
+        ++entities.at(402).generation;guestValues[0].x=22;
+        Actors::Poll();Actors::Poll();Actors::Poll();assert(guestValues[0].x==22&&!heldActors);
+        entities.erase(402);entities.erase(403);rootBone=tag("bones");
+        vectors[0]={};vectors[1]={};vectors[2]={1,1,1};
+        puts("PASS multi-actor selection, relative pose, uniform ratio, independent restore and ID reuse");
+        selected={203};Actors::Arm(203);
+        vectors[1]={0,0,180};vectors[2]={1,2,.5f};
+        Actors::Move("pose:20+",203);Actors::Disarm();
+        for(int frame=0;frame<60;++frame){
+            vectors[2]={1,2,.5f};
+            Actors::Maintain(&guest);assert(vectors[2].x==1);
+            Actors::Maintain(&actor);
+            assert(vectors[1].z==180&&vectors[2].x==1.05f&&vectors[2].y==2.1f&&vectors[2].z==.525f);
+            // Known local markers under a 180-degree roll. All world deltas
+            // from the common pivot must scale by one factor.
+            for(Vec3 local: {Vec3{.25f,.8f,.05f},Vec3{.1f,1.55f,.15f},Vec3{.2f,1.6f,-.1f}}){
+                Vec3 original{-local.x,-2*local.y,.5f*local.z};
+                Vec3 scaled{-vectors[2].x*local.x,-vectors[2].y*local.y,vectors[2].z*local.z};
+                for(int i=0;i<3;++i)assert(std::abs(Component(scaled,i)-1.05f*Component(original,i))<.00001f);
+            }
+        }
+        Actors::Reset(true);vectors[1]={};vectors[2]={1,1,1};
+        puts("PASS 180 degree roll, nonuniform base scale, early actor isolation and marker ratios");
+        actor.name="ttmr | CampusActorController[3]";
+        Node bag{501,"Root_Bag",&actor},strap{502,"Geo_Strap",&bag};
+        entities.emplace(502,Entity{&strap,"MeshRenderer"});
+        selected={203};Actors::Arm(203);
+        assert(Actors::Current()==&actor&&msg.find("5 个部件")!=std::string::npos);Actors::Reset(false);
+        bag.name="sub | CampusActorController[4]";Actors::Arm(203);assert(!actorTarget);
+        bag.name="Root_Bag";entities.at(502).locked=true;Actors::Arm(203);assert(!actorTarget);
+        entities.at(502).locked=false;entities.at(502).type="SkinnedMeshRenderer";
+        Actors::Arm(203);assert(Actors::Current()==&actor);Actors::Reset(false);
+        entities.erase(502);
+        puts("PASS five-part controller, static and shared-bone accessories, nested actor and locked branch");
+        selected={304};actor.name="other | CampusActorController[12]";
+        Actors::Arm(304);assert(Actors::Current()==&actor);Actors::Reset(false);
+        hairBone.parent=&stage;Actors::Arm(304);assert(!actorTarget);hairBone.parent=&rb;
+        entities.at(305).locked=true;Actors::Arm(304);assert(!actorTarget);entities.at(305).locked=false;
+        extra.parent=&actor;Actors::Arm(304);assert(!actorTarget);extra.parent=&rh;
+        entities.emplace(204,Entity{&second,"SkinnedMeshRenderer"});
+        Actors::Arm(304);assert(!actorTarget);entities.erase(204);
+        actor.name="other | CampusActorController[bad]";Actors::Arm(304);assert(!actorTarget);
+        body.parent=hair.parent=&actor;selected={6};
+        entities.erase(304);entities.erase(305);rootBone=nullptr;mockBone=secondBone=nullptr;
+        puts("PASS CampusActorController: body, hair, face, two bone roots, restore and rejection guards");
+    }
+    actor.name="Rig";Actors::Arm(6);assert(!actorTarget&&actorChoices!="[]");
+    Actors::Arm(6,actor.id);assert(Actors::Current()==&actor);Actors::Reset(false);
+    entities.at(203).locked=true;Actors::Arm(6,actor.id);
+    assert(!actorTarget&&msg.find("锁定")!=std::string::npos);
+    entities.at(203).locked=false;
+    actor.name="IdolRuntime(Clone)";
+    Actors::Arm(6);assert(!actorTarget&&actorChoices!="[]");
+    Actors::Arm(6,actor.id);assert(Actors::Current()==&actor);Actors::Reset(false);
+    body.name=hair.name="VLSkinningRenderer";
+    Actors::Arm(6);assert(!actorTarget&&actorChoices=="[]"&&msg.find("IdolRuntime(Clone)")!=std::string::npos);
+    Node pelvis{207,"J_Bip_C_Hips",&actor},otherRig{208,"J_Hips",&actor};
+    rootBone=tag("bones");mockBone=&pelvis;
+    Actors::Arm(6);assert(!actorTarget&&actorChoices!="[]");
+    Actors::Arm(6,actor.id);assert(Actors::Current()==&actor);Actors::Reset(false);
+    secondBone=&otherRig;Actors::Arm(6,actor.id);assert(!actorTarget&&actorChoices=="[]");
+    secondBone=nullptr;entities.at(203).active=false;
+    Actors::Arm(6);assert(!actorTarget&&actorChoices!="[]");
+    Actors::Arm(6,actor.id);assert(Actors::Current()==&actor);Actors::Reset(false);
+    pelvis.parent=&stage;Actors::Arm(6,actor.id);assert(!actorTarget&&actorChoices=="[]");
+    entities.at(203).active=true;rootBone=nullptr;mockBone=nullptr;
     actor.parent=&stage;actor.name="rig";body.name=hair.name="VLSkinningRenderer";
     Actors::Arm(6);assert(!actorTarget&&actorChoices!="[]");
     Actors::Arm(6,actor.id);assert(Actors::Current()==&actor);Actors::Reset(false);
@@ -257,6 +413,12 @@ int main(){
     Replay(true,-1);assert(vectors[0].x==0&&cloned[0].x==.25f);
     steps[0]=.25f;assert(Arrange::Snap(.37f,0)==.25f);
     Arrange::inverse=tag("inv");worldSpace=true;
+    auto suffix=std::string(":-5,")+std::to_string(copyId)+",";
+    Project::Place("place:1:0"+suffix);assert(vectors[0].x==-1&&cloned[0].x==-.75f);
+    Replay(true,-1);assert(vectors[0].x==0&&cloned[0].x==.25f);
+    Project::Place("place:0:2"+suffix);assert(cloned[0].y==-2);
+    Replay(true,-1);assert(cloned[0].y==0);
+    puts("PASS world floor, row spacing and batch undo");
     Arrange::Nudge("nudge00+");
     assert(vectors[0].y==-.5f&&cloned[0].y==-.5f&&undo.back().size()==2);
     Replay(true,-1);assert(vectors[0].y==0&&cloned[0].y==0);

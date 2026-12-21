@@ -63,6 +63,7 @@ float pose=0;
 bool RefreshPose(int id,Silhouette::Mesh& mesh,int){
  assert(id==3);mesh.model.a[12]=pose;return alive;
 }
+namespace Actors{bool active=false;int held=0;bool Holding(){return active;}void Maintain(){if(active)++held;}}
 namespace Overlay {
 """ + overlay[overlay.index('struct ItemMesh'):] + r"""
 int main(){
@@ -87,11 +88,12 @@ int main(){
  }
  alive=false;Pump();cb.onBeforeRender(nullptr,1);assert(!current.owner&&draws==122);
  puts("PASS 60 pose updates with fixed camera, lost renderer");
- gameLine=true;alive=true;pose=0;Submit(s);
+ gameLine=true;alive=true;pose=0;Submit(s);Actors::active=true;
  for(int i=0;i<60;i++){
    camera.a[12]=i/256.f;Pump();cb.onBeforeRender(nullptr,1);
    assert(WorldLine::calls==i+1&&draws==122);
  }
+ assert(Actors::held==60);tid=2;cb.onBeforeRender(nullptr,1);tid=1;assert(Actors::held==60);
  gameLine=false;Pump();cb.onBeforeRender(nullptr,1);
  assert(draws==123&&WorldLine::calls==60);
  puts("PASS 60 entity frames without layered window, manual toggle");

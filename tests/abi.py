@@ -29,10 +29,10 @@ for name in ['GakuPlugin_Query','GakuPlugin_QueryMetadata']:
     if name=='GakuPlugin_Query':
         assert size==80
         desc=struct.unpack('<9Q',u.mem_read(out+8,72))
-        assert [bytes(u.mem_read(ptr,40)).split(b'\0')[0] for ptr in desc[:3]]==[b'gakusrm',b'GakuSRM',b'0.4.0']
+        assert [bytes(u.mem_read(ptr,40)).split(b'\0')[0] for ptr in desc[:3]]==[b'gakusrm',b'GakuSRM',b'0.4.1']
         assert all(base<=desc[i]<base+pe.OPTIONAL_HEADER.SizeOfImage for i in [3,4,5,7,8])
     else:
         channel=struct.unpack('<Q',u.mem_read(out+40,8))[0]
-        assert bytes(u.mem_read(channel,7))==b'stable\x00'
+        assert bytes(u.mem_read(channel,8))==b'preview\x00'
     print('PASS',name,abi,size)
 print('Imports:',[x.dll.decode() for x in pe.DIRECTORY_ENTRY_IMPORT])

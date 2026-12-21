@@ -11,6 +11,8 @@
 #include "imgui.h"
 
 #include <windows.h>
+#include <winhttp.h>
+#include <shellapi.h>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -250,7 +252,7 @@ namespace
         aliveMethod=g_api.methodFromName(objectClass,"op_Implicit",1);
         if(!unboxValue) return false;
         findById=Exact(module,objectClass,"FindObjectFromInstanceID",{"Int32"});
-        Log("[SRM] 0.4.0 method-first invoke, no GCHandle, lookup=%p",findById);
+        Log("[SRM] 0.4.1 method-first invoke, no GCHandle, lookup=%p",findById);
         auto componentClass=g_api.classFromName(coreImage,"UnityEngine","Component");
         LiveScene::owner=componentClass ? g_api.methodFromName(componentClass,"get_gameObject",0) : nullptr;
         LiveScene::findUnsorted=Exact(module,objectClass,"FindObjectsByType",{"Type","FindObjectsInactive","FindObjectsSortMode"});
@@ -342,12 +344,6 @@ namespace
         int id=0;
         return obj && Value(obj,g_api.instanceId,id) ? id:0;
     }
-    void SetActive(void* obj,bool active)
-    {
-        void* args[]={&active};
-        if(obj) Invoke(obj,g_api.setActive,args);
-    }
-
     // -------------------------------------------------------------- classify
 	std::string PropLabel(const std::string& prop)
 	{
@@ -655,10 +651,47 @@ namespace
 	std::mutex g_mutex;
 	std::vector<Item> g_items;
 	std::vector<std::pair<int, Root>> g_objects;
-	std::vector<int> g_requestIds;
-	bool g_requestActive = false;
+    std::unordered_map<int,size_t> g_sceneIndex;
+    struct SceneChange {uintptr_t identity;bool active,overrideProtection;};
+    using SceneBatch=std::unordered_map<int,SceneChange>;
+    SceneBatch g_sceneRequests;
 	std::atomic<bool> g_forceScan{false};
 	std::atomic<bool> g_ignoreProtection{false};
+    // Called with g_mutex held. Never resolve managed objects from a UI thread.
+    void RequestScene(int id,bool active){
+        auto it=g_sceneIndex.find(id);
+        if(it==g_sceneIndex.end())return;
+        auto i=it->second;
+        g_sceneRequests[id]={g_objects[i].second.identity,active,g_ignoreProtection.load()};
+    }
+    // Only Tick replaces the snapshot. Keep Unity calls outside g_mutex.
+    void ApplyScene(const SceneBatch& batch){
+        bool changed=false;
+        for(auto& [id,request]:batch){
+            auto it=g_sceneIndex.find(id);
+            if(it==g_sceneIndex.end())continue;
+            auto i=it->second;
+            const auto& root=g_objects[i].second;
+            if(root.identity!=request.identity)continue;
+            if(!request.active&&g_items[i].protectedNode&&
+               !(request.overrideProtection&&g_ignoreProtection.load()))continue;
+            auto obj=root.get();
+            if(!obj||GetId(obj)!=id)continue;
+            bool active=request.active,success=false;
+            void* args[]={&active};
+            Invoke(obj,g_api.setActive,args,&success);
+            changed=true;
+            bool actual=false;
+            if(!success||root.get()!=obj||!Value(obj,g_api.getActive,actual)){
+                Log("[SRM] scene write or readback failed id=%d",id);
+                continue;
+            }
+            std::lock_guard lock(g_mutex);
+            g_items[i].active=actual;
+        }
+        // Parent activation also changes effective visibility of its children.
+        if(changed)g_forceScan.store(true);
+    }
 	std::atomic<bool> g_showAll{false};
 	std::atomic<bool> g_chineseFirst{true};
 	std::atomic<ULONGLONG> g_lastPaint{0};
@@ -720,21 +753,27 @@ namespace
 		return json.substr(start, end - start);
 	}
 
-	std::vector<int> JsonIds(const std::string& json)
-	{
-		std::vector<int> ids;
-		const size_t pos = json.find("\"ids\":[");
-		if (pos == std::string::npos) return ids;
-		size_t i = pos + 7;
-		while (i < json.size() && json[i] != ']')
-		{
-			while (i < json.size() && (json[i] < '0' || json[i] > '9')) ++i;
-			if (i >= json.size() || json[i] == ']') break;
-			ids.push_back(static_cast<int>(strtol(json.c_str() + i, nullptr, 10)));
-			while (i < json.size() && json[i] >= '0' && json[i] <= '9') ++i;
-		}
-		return ids;
-	}
+    std::vector<int> JsonIds(const std::string& json)
+    {
+        const auto key=json.find("\"ids\"");
+        if(key==std::string::npos)return {};
+        auto p=json.data()+key+5,end=json.data()+json.size();
+        auto space=[&]{while(p<end&&(*p==' '||*p=='\n'||*p=='\t'||*p=='\r'))++p;};
+        space();if(p==end||*p++!=':')return {};
+        space();if(p==end||*p++!='[')return {};
+        std::vector<int> ids;
+        for(;;){
+            space();
+            int id=0;
+            auto value=std::from_chars(p,end,id);
+            if(value.ec!=std::errc{}||!id||(*p=='0')||(*p=='-'&&p[1]=='0'))return {};
+            ids.push_back(id);
+            p=value.ptr;space();
+            if(p==end)return {};
+            if(*p==']')return ids;
+            if(*p++!=',')return {};
+        }
+    }
 
 	bool JsonBool(const std::string& json, const char* key, bool fallback = false)
 	{
@@ -862,6 +901,7 @@ namespace
 		return true;
 	}
 
+#include "Updates.inl"
 	GakuStatus WebHandleMessage(void*, const char* requestJson, uint32_t responseCapacity,
 		char* responseJson, uint32_t* requiredBytes)
 	{
@@ -877,6 +917,14 @@ namespace
             payload=Picker::State(JsonInt(request,"revision"),Picker::ModelMonitor::window.load()!=nullptr,
                 Picker::PickerKeys::Warnings());
         }
+        else if(method=="release.check"||method=="release.open"){
+            if(responseJson&&responseCapacity>=128){
+                bool success=method=="release.check"?Updates::Start(JsonInt(request,"token"),JsonInt(request,"preview")==1):
+                    Updates::Open(JsonString(request,"tag"));
+                payload=success?R"({"accepted":true})":R"({"accepted":false})";
+            }
+        }
+        else if(method=="release.read")payload=Updates::Read(JsonInt(request,"token"),JsonInt(request,"offset"));
         else if(method=="picker.image"){
             // Size probes must not append the same data twice.
             if(responseJson&&responseCapacity>=128)
@@ -918,14 +966,13 @@ namespace
 		}
 		else if (method == "scene.hide" || method == "scene.show")
 		{
-			const std::vector<int> ids = JsonIds(request);
-			if (!ids.empty())
-			{
-				std::lock_guard<std::mutex> lock(g_mutex);
-				for (int id : ids) g_requestIds.push_back(id);
-				g_requestActive = method == "scene.show";
-			}
-			payload = "{\"ok\":true}";
+            // A response size probe must not enqueue a second copy.
+            if(responseJson&&responseCapacity>=128){
+                const auto ids=JsonIds(request);
+                std::lock_guard lock(g_mutex);
+                for(int id:ids)RequestScene(id,method=="scene.show");
+            }
+            payload="{\"ok\":true}";
 		}
 		else if (method == "scene.setShowAll")
 		{
@@ -958,7 +1005,7 @@ namespace
 		response += ok ? "true" : "false";
 		response += ok ? ",\"result\":" : ",\"error\":";
 		response += payload + '}';
-		const bool fixedReply=method=="picker.image"||method=="picker.command";
+		const bool fixedReply=method=="release.check"||method=="release.open"||method=="picker.image"||method=="picker.command"||method=="scene.show"||method=="scene.hide";
         auto bytes=static_cast<uint32_t>(response.size()+1);
         if(fixedReply&&bytes<128)bytes=128;
         if(requiredBytes)*requiredBytes=bytes;
@@ -1263,7 +1310,7 @@ namespace
         bool needObjects=false;
         if(!findById) {
             std::lock_guard lock(g_mutex);
-            needObjects=!g_requestIds.empty();
+            needObjects=!g_sceneRequests.empty();
         }
         const bool scanDue = g_forceScan.exchange(false) || needObjects ||
             (panelVisible && now - g_lastScan >= std::chrono::milliseconds(1000));
@@ -1277,7 +1324,7 @@ namespace
             bool inactive=true;
             void* args[]={g_api.gameObjectType,&inactive};
             void* array=Invoke(nullptr,g_api.findAll,args);
-            if (!array) { Log("[SRM] FindObjectsOfType null"); return; }
+            if (!array) { std::lock_guard lock(g_mutex);g_sceneRequests.clear();Log("[SRM] FindObjectsOfType null"); return; }
 			const uintptr_t count = g_api.arrayLength(array);
             if(firstScan) Log("[SRM] scene array count=%zu",size_t(count));
 			void** raw = reinterpret_cast<void**>(static_cast<char*>(array) + 0x20);
@@ -1337,10 +1384,14 @@ namespace
 				snapshot.push_back(std::move(item));
 				objects.emplace_back(id, Root(go,id));
 			}
-			{
-				std::lock_guard<std::mutex> lock(g_mutex);
-				g_items = std::move(snapshot);
-				g_objects = std::move(objects);
+            std::unordered_map<int,size_t> index;
+            index.reserve(snapshot.size());
+            for(size_t i=0;i<snapshot.size();++i)index.emplace(snapshot[i].id,i);
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_sceneIndex.swap(index);
+                g_items.swap(snapshot);
+				g_objects.swap(objects);
 			}
 			if (firstScan)
 			{
@@ -1351,14 +1402,11 @@ namespace
 			}
 		}
 
-		std::vector<int> requestIds;
-		bool requestActive = false;
-		{
-			std::lock_guard<std::mutex> lock(g_mutex);
-			requestIds = std::move(g_requestIds);
-			g_requestIds.clear();
-			requestActive = g_requestActive;
-		}
+        SceneBatch requests;
+        {
+            std::lock_guard lock(g_mutex);
+            requests.swap(g_sceneRequests);
+        }
 		{
 			// Right mouse sweep: select the object nearest the cursor by instance id.
 			static POINT lastCursor{};
@@ -1415,35 +1463,9 @@ namespace
 		}
 		if(!passed && now-started>=std::chrono::seconds(15)){
             passed=true;
-            Log("[SRM] tick alive 15s 0.4.0");
+            Log("[SRM] tick alive 15s 0.4.1");
         }
-        if (requestIds.empty()) return;
-        for (int id : requestIds)
-		{
-			bool protectedNode = false;
-			{
-				std::lock_guard<std::mutex> lock(g_mutex);
-				for (const auto& item : g_items) if (item.id == id) { protectedNode = item.protectedNode; break; }
-			}
-			if (protectedNode && !requestActive && !g_ignoreProtection.load(std::memory_order_relaxed))
-			{
-				Log("[SRM] protected skip id=%d", id);
-				continue;
-			}
-			for (const auto& entry : g_objects)
-			{
-				if (entry.first != id) continue;
-				auto obj=entry.second.get();
-                if(!obj || GetId(obj)!=id) continue;
-                SetActive(obj,requestActive);
-				{
-					std::lock_guard<std::mutex> lock(g_mutex);
-					for (auto& item : g_items)
-						if (item.id == id) item.active = requestActive;
-				}
-				break;
-			}
-		}
+        ApplyScene(requests);
 	}
 
 	void DesktopUi(void*)
@@ -1502,8 +1524,7 @@ namespace
 		if (ImGui::Button("恢复全部"))
 		{
 			std::lock_guard<std::mutex> lock(g_mutex);
-			for (const auto& item : g_items) g_requestIds.push_back(item.id);
-			g_requestActive = true;
+			for (const auto& item : g_items) RequestScene(item.id,true);
 		}
 		ImGui::Separator();
 		std::map<std::string, std::vector<const Item*>> groups;
@@ -1530,16 +1551,14 @@ namespace
 		{
 			std::lock_guard<std::mutex> lock(g_mutex);
 			std::lock_guard<std::mutex> selLock(g_selectedMutex);
-			for (int id : g_selected) g_requestIds.push_back(id);
-			g_requestActive = false;
+			for (int id : g_selected) RequestScene(id,false);
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("恢复选中"))
 		{
 			std::lock_guard<std::mutex> lock(g_mutex);
 			std::lock_guard<std::mutex> selLock(g_selectedMutex);
-			for (int id : g_selected) g_requestIds.push_back(id);
-			g_requestActive = true;
+			for (int id : g_selected) RequestScene(id,true);
 		}
 		ImGui::Separator();
 		for (const auto& group : groups)
@@ -1603,16 +1622,14 @@ namespace
 					if (ImGui::SmallButton(item->protectedNode ? "强制隐藏" : "隐藏"))
 					{
 						std::lock_guard<std::mutex> lock(g_mutex);
-						g_requestIds.push_back(item->id);
-						g_requestActive = false;
+						RequestScene(item->id,false);
 					}
 					if (blockHide) ImGui::EndDisabled();
 					ImGui::SameLine();
 					if (ImGui::SmallButton("恢复"))
 					{
 						std::lock_guard<std::mutex> lock(g_mutex);
-						g_requestIds.push_back(item->id);
-						g_requestActive = true;
+						RequestScene(item->id,true);
 					}
 					ImGui::PopID();
 				}
@@ -1621,7 +1638,7 @@ namespace
 		ImGui::SetCurrentContext(previous);
 	}
 
-	void Shutdown(void*) { FrameObjects frame; Picker::Stop(); g_objects.clear(); g_assetBundles.clear(); }
+	void Shutdown(void*) { Updates::Stop(); FrameObjects frame; Picker::Stop(); {std::lock_guard lock(g_mutex);g_sceneRequests.clear();g_sceneIndex.clear();g_items.clear();g_objects.clear();} g_assetBundles.clear(); }
 }
 
 namespace
@@ -1634,7 +1651,7 @@ namespace
 	const GakuPluginMetadataV1 kMetadata = {
 		GAKU_METADATA_ABI_VERSION, sizeof(GakuPluginMetadataV1),
 		"yunjiansky-a11y", 1, 0, kMaintainers,
-		"", "stable",
+		"", "preview",
 		"场景模型管理：命名分类、搜索、隐藏/恢复、Ctrl+右键点选、Ctrl+H 显隐、Ctrl+8 恢复",
 		2, 0, kSummaries,
 		"https://github.com/yunjiansky-a11y/GakuSRM",
@@ -1661,7 +1678,7 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
 	if (!output) return GAKU_E_INVALID_ARGUMENT;
 	if (outputSize < sizeof(GakuPluginDescriptor)) return GAKU_E_SIZE;
 	const GakuPluginDescriptor descriptor{GAKU_ABI_VERSION, sizeof(GakuPluginDescriptor),
-		"gakusrm", "GakuSRM", "0.4.0",
+		"gakusrm", "GakuSRM", "0.4.1",
 		Activate, RuntimeReady, Tick, nullptr, DesktopUi, Shutdown};
 	*output = descriptor;
 	return GAKU_OK;

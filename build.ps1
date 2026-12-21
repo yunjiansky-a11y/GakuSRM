@@ -25,7 +25,7 @@ $arguments = @(
     ('-I' + (Join-Path $root 'deps\imgui')),
     '-o', $tempOutput
 ) + $sources + @(
-    '-lkernel32', '-luser32', '-lgdi32', '-lcomctl32', '-lole32', '-loleaut32'
+    '-lkernel32', '-luser32', '-lgdi32', '-lcomctl32', '-lole32', '-loleaut32', '-lwinhttp', '-lshell32'
 )
 
 Write-Host "[+] $Gxx $($arguments -join ' ')"

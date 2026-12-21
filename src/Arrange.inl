@@ -4,8 +4,8 @@ float Snap(float amount,int k){
     float unit=steps[k];
     return unit>0?std::round(amount/unit)*unit:amount;
 }
-bool Translate(void* t,Vec3& v,int axis,float delta){
-    if(worldSpace){
+bool Translate(void* t,Vec3& v,int axis,float delta,bool forceWorld=false){
+    if(worldSpace||forceWorld){
         auto p=Invoke(t,g_parent,nullptr);
         Silhouette::Matrix m{};
         if(!p){(axis==0?v.x:axis==1?v.y:v.z)+=delta;return true;}

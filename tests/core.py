@@ -3,6 +3,8 @@ from pathlib import Path
 import tempfile,subprocess
 base=Path(__file__).resolve().parents[1]
 s=(base/'src/InstancePicker.inl').read_text()
+s=s.replace('namespace Project { std::string State(); }','namespace Project { std::string State(){return "[]";} }')
+s=s.replace('namespace Ink { std::string State(); }','namespace Ink { std::string State(){return "[100,0,0]";} }')
 s=s.replace('#include "EditHistory.inl"',(base/'src/EditHistory.inl').read_text())
 s=s[:s.index('    HWND GameWindow()')]+'}\n'
 s=s[:s.index('    void *coreModule')]+s[s.index('    template<class F>'):]
@@ -83,7 +85,8 @@ void square(Array<Vec3>& v,Array<unsigned>& k,float l,float t,float r,float b){
     for(auto i:{0,1,2,1,3,2}) k.data[k.header[3]++]=q+i;
 }
 void* Invoke(void* obj,void* method,void** args,bool* succeeded) {
-    if(method&&method==bake){*succeeded=bakeOk;return nullptr;}
+    if(method&&method==bake2){assert(args&&!*(bool*)args[1]);*succeeded=bakeOk;return nullptr;}
+    if(method&&method==bake){assert(!bake2);*succeeded=bakeOk;return nullptr;}
     if(method&&method==destroy){++destroyed;return nullptr;}
     if(method&&method==triangles)++indicesRead;
     auto& g=Readback::api;
@@ -169,6 +172,7 @@ int main(){
     allocate=[](void*)->void*{return &tmp;};
     Silhouette::Mesh animated;
     assert(LoadSkin(&a,animated));int before=indicesRead;
+    bake2=&bake2;
     float initial=front.data[0].x;
     for(int i=0;i<60;i++){
         front.data[0].x=initial+i*.001f;
@@ -202,7 +206,7 @@ int main(){
     assert(Trace(view,{25,50}).empty() && view.uncertain && view.unknown.size()==1);
     actorTarget=actorSource=-5;actorChoices="[[42,\"Rig\",3]]";
     alternatives=view.unknown;selected.clear();Publish();
-    assert(State().find("\"actor\":-5,\"actorSource\":-5,\"actorChoices\":[[42,\"Rig\",3]]")!=std::string::npos);
+    assert(State().find("\"actor\":-5,\"ink\":[100,0,0],\"actorSource\":-5,\"actorChoices\":[[42,\"Rig\",3]]")!=std::string::npos);
     auto rev=stateRevision*8;
     assert(State(rev)==R"({"unchanged":true})");
     Publish();assert(State(rev).size()==18);

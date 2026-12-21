@@ -1,10 +1,76 @@
 ﻿param(
-    [string]$Plugins = 'E:\学偶\gakumas\GakuLoader\plugins',
+    [string]$Plugins,
     [string]$RestoreFrom,
-    [string]$Dll = (Join-Path $PSScriptRoot 'dist/GakuSRM.dll')
+    [string]$Dll = (Join-Path $PSScriptRoot 'dist/GakuSRM.dll'),
+    [string]$GameRoot
 )
 $ErrorActionPreference='Stop'
-$Plugins=(Resolve-Path -LiteralPath $Plugins).Path
+function Select-SrmGame {
+    if ($env:OS -eq 'Windows_NT' -and [Environment]::UserInteractive) {
+        $dialog=$null
+        try {
+            Add-Type -AssemblyName System.Windows.Forms
+            $dialog=New-Object System.Windows.Forms.OpenFileDialog
+            $dialog.Title='请选择游戏目录里的 gakumas.exe（不要选择启动器）'
+            $dialog.Filter='gakumas.exe|gakumas.exe'
+            $dialog.RestoreDirectory=$true
+            if ($dialog.ShowDialog() -ne 'OK') {return}
+            return $dialog.FileName
+        } catch {
+            Write-Host '无法打开文件选择框，改用手动输入。'
+        } finally {
+            if ($dialog) {$dialog.Dispose()}
+        }
+    }
+    Read-Host '请输入游戏目录或 gakumas.exe 路径，直接回车取消'
+}
+
+function Get-SrmGameRoot([string]$Location) {
+    $item=Get-Item -LiteralPath ($Location.Trim().Trim('"').Trim("'")) -ErrorAction SilentlyContinue
+    if (!$item -or $item.PSProvider.Name -ne 'FileSystem') {throw '找不到指定目录，请检查游戏路径。'}
+    if (!$item.PSIsContainer) {
+        if ($item.Name -ne 'gakumas.exe') {throw '请选择 gakumas.exe。'}
+        $item=$item.Directory
+    }
+    if ($item.Name -eq 'plugins' -and $item.Parent.Name -eq 'GakuLoader') {$item=$item.Parent}
+    if ($item.Name -eq 'GakuLoader') {$item=$item.Parent}
+    if (!$item -or !(Test-Path -LiteralPath (Join-Path $item.FullName 'gakumas.exe') -PathType Leaf)) {
+        throw '此目录没有 gakumas.exe，请选择游戏本体所在目录。'
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $item.FullName 'GakuLoader') -PathType Container)) {
+        throw '没有找到 GakuLoader，请先安装并启动一次 GakuLoader。'
+    }
+    return $item.FullName
+}
+
+if ($PSBoundParameters.ContainsKey('Plugins')) {
+    if ($PSBoundParameters.ContainsKey('GameRoot')) {throw '请只指定 -GameRoot 或 -Plugins 之一。'}
+    if ([string]::IsNullOrWhiteSpace($Plugins) -or !(Test-Path -LiteralPath $Plugins -PathType Container)) {
+        throw '请用 -Plugins 指定已存在的插件目录，或用 -GameRoot 指定游戏目录。'
+    }
+    $Plugins=(Get-Item -LiteralPath $Plugins).FullName
+    if (Test-Path -LiteralPath (Join-Path $Plugins 'gakumas.exe') -PathType Leaf) {
+        throw '不要将插件直接装入游戏根目录，请改用 -GameRoot。'
+    }
+} else {
+    if (!$PSBoundParameters.ContainsKey('GameRoot')) {
+        # Only inspect the unpacked folder and its parent. Never guess a drive.
+        foreach ($folder in $PSScriptRoot,(Split-Path -Parent $PSScriptRoot)) {
+            if ($folder -and (Test-Path -LiteralPath (Join-Path $folder 'gakumas.exe') -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $folder 'GakuLoader') -PathType Container)) {
+                $GameRoot=$folder
+                break
+            }
+        }
+        if (!$GameRoot) {$GameRoot=Select-SrmGame}
+        if ([string]::IsNullOrWhiteSpace($GameRoot)) {Write-Host '已取消安装，未修改文件。';return}
+    }
+    if ([string]::IsNullOrWhiteSpace($GameRoot)) {throw '游戏路径不能为空。'}
+    $GameRoot=Get-SrmGameRoot $GameRoot
+    $Plugins=Join-Path $GameRoot 'GakuLoader/plugins'
+}
+Write-Host "GakuSRM 插件目录  $Plugins"
+
 $ui=Join-Path $Plugins 'GakuSRM.UI'
 $index=Join-Path $ui 'index.html'
 $target=Join-Path $Plugins 'GakuSRM.dll'
@@ -52,11 +118,12 @@ if(!(Test-Path -LiteralPath $target) -and !(Test-Path -LiteralPath $ui) -and !$R
         $entry=Join-Path $stage 'index.html'
         $html=[IO.File]::ReadAllText($entry)
         if($html -notmatch '</body>'){throw 'UI 入口无效'}
-        $html=$html -replace '</body>','<script data-gakusrm-picker src="./picker.js?v=04000" defer></script></body>'
+        $html=$html -replace '</body>','<script data-gakusrm-picker src="./picker.js?v=04111" defer></script></body>'
         [IO.File]::WriteAllText($entry,$html,[Text.UTF8Encoding]::new($false))
         $binary=Join-Path $temp 'GakuSRM.dll'
         [IO.File]::Copy($Dll,$binary)
         if((Get-FileHash -LiteralPath $binary).Hash -ne (Get-FileHash -LiteralPath $Dll).Hash){throw 'DLL 校验失败'}
+        [IO.Directory]::CreateDirectory($Plugins) | Out-Null
         [IO.Directory]::Move($stage,$ui)
         $addedUI=$true
         if(!(Test-Path -LiteralPath $dict)){
@@ -90,9 +157,9 @@ if ($RestoreFrom) {
     if ($html -notmatch '(?i)</body>') {throw '无法识别 UI 入口，已停止'}
     if ($html -notmatch 'data-gakusrm-picker') {
         if(Test-Path -LiteralPath $script){throw '已有其他 picker.js，已停止以保护文件'}
-        $html=$html -replace '(?i)</body>','<script data-gakusrm-picker src="./picker.js?v=04000" defer></script></body>'
+        $html=$html -replace '(?i)</body>','<script data-gakusrm-picker src="./picker.js?v=04111" defer></script></body>'
     } else {
-        $html=$html -replace 'data-gakusrm-picker src="\./picker\.js\?v=[0-9]+"','data-gakusrm-picker src="./picker.js?v=04000"'
+        $html=$html -replace 'data-gakusrm-picker src="\./picker\.js\?v=[0-9]+"','data-gakusrm-picker src="./picker.js?v=04111"'
     }
 }
 $lock=[IO.File]::Open($target,'Open','ReadWrite','None')

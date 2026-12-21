@@ -154,7 +154,8 @@ namespace Picker
             cleanup.mesh=nullptr;
         }
         bool ok=false;
-        Invoke(r,bake?bake:bake2,args,&ok);
+        // The contour child already inherits the renderer transform. Bake in local space.
+        Invoke(r,bake2?bake2:bake,args,&ok);
         if(!ok)return false;
         if(poseOnly){
             void* a=Invoke(temp,vertices,nullptr);
@@ -209,6 +210,9 @@ namespace Picker
            queue.back().second==target&&queue.back().first.compare(0,7,cmd,0,7)==0){
             queue.back().first=cmd;return true;
         }
+        if(cmd.starts_with("frame:")&&!queue.empty()&&queue.back().second==target&&queue.back().first.starts_with("frame:")){
+            queue.back().first=cmd;return true;
+        }
         if(cmd.starts_with("delta:")&&!queue.empty()&&queue.back().second==target&&queue.back().first.starts_with("delta:")){
             queue.back().first=cmd;return true;
         }
@@ -236,6 +240,10 @@ namespace Picker
 #include "EditHistory.inl"
     int actorTarget=0,actorSource=0;
     std::string actorChoices="[]";
+    bool actorHold=true,actorRelative=false;
+    namespace Project { std::string State(); }
+    namespace Ink { std::string State(); }
+    int heldActors=0;
     int handleMode=0;
     bool worldSpace=false;
     float steps[3]{};
@@ -249,7 +257,7 @@ namespace Picker
         auto flag=[](bool v)->std::string{return v?"true":"false";};
         std::unordered_map<int,int> ranks;
         for(size_t i=0;i<alternatives.size();++i)ranks.emplace(alternatives[i].id,int(i)+1);
-        std::string json="{\"mode\":"+flag(mode)+",\"gameLine\":"+flag(gameLine)+",\"actor\":"+std::to_string(actorTarget)+",\"actorSource\":"+std::to_string(actorSource)+",\"actorChoices\":"+actorChoices+",\"tree\":"+treeJson+",\"world\":"+flag(worldSpace)+",\"steps\":["+std::to_string(steps[0])+","+std::to_string(steps[1])+","+std::to_string(steps[2])+"],\"handleMode\":"+std::to_string(handleMode)+",\"backgroundOn\":"+flag(backgroundOn)+",\"transform\":"+propState+",\"propCount\":"+std::to_string(propCount)+",\"gpuPick\":"+flag(gpuPick)+",\"filter\":"+std::to_string(pickFilter)+",\"saveToken\":"+std::to_string(saveToken)+",\"paths\":"+quote(savedPaths)+",\"muted\":"+flag(muted)+",\"undo\":"+std::to_string(undo.size())+",\"redo\":"+std::to_string(redo.size())+",\"lineInfo\":"+quote(muted?"已暂时隐藏描边":lineInfo)+",\"liveMode\":"+std::to_string(liveMode)+",\"status\":"+quote(status)+",\"items\":[";
+        std::string json="{\"mode\":"+flag(mode)+",\"gameLine\":"+flag(gameLine)+",\"actor\":"+std::to_string(actorTarget)+",\"ink\":"+Ink::State()+",\"actorSource\":"+std::to_string(actorSource)+",\"actorChoices\":"+actorChoices+",\"actorHold\":"+flag(actorHold)+",\"actorRelative\":"+flag(actorRelative)+",\"heldActors\":"+std::to_string(heldActors)+",\"actorParts\":"+Project::State()+",\"tree\":"+treeJson+",\"world\":"+flag(worldSpace)+",\"steps\":["+std::to_string(steps[0])+","+std::to_string(steps[1])+","+std::to_string(steps[2])+"],\"handleMode\":"+std::to_string(handleMode)+",\"backgroundOn\":"+flag(backgroundOn)+",\"transform\":"+propState+",\"propCount\":"+std::to_string(propCount)+",\"gpuPick\":"+flag(gpuPick)+",\"filter\":"+std::to_string(pickFilter)+",\"saveToken\":"+std::to_string(saveToken)+",\"paths\":"+quote(savedPaths)+",\"muted\":"+flag(muted)+",\"undo\":"+std::to_string(undo.size())+",\"redo\":"+std::to_string(redo.size())+",\"lineInfo\":"+quote(muted?"已暂时隐藏描边":lineInfo)+",\"liveMode\":"+std::to_string(liveMode)+",\"status\":"+quote(status)+",\"items\":[";
         bool first=true;
         for(auto& [id,e]:entities) {
             bool candidate=ranks.contains(id);
@@ -712,11 +720,42 @@ namespace Picker
 #include "Arrange.inl"
 #include "Layout.inl"
 #include "Actors.inl"
+#include "ActorInk.inl"
+#include "SceneProject.inl"
+// Let the game's own LateUpdate see the scaled actor before it aligns the
+// dependent meshes. Use the loader's shared observer only, never a second hook.
+namespace ActorSync {
+    GakuActorEntryService service{};
+    bool registered=false,attempted=false;
+    void Before(void*,void* actor){
+        if(!registered||!actor||!g_api.ready||!Actors::Holding()||
+           GetCurrentThreadId()!=unityThread.load())return;
+        FrameObjects frame;
+        auto go=Invoke(actor,ownerMethod,nullptr);
+        auto t=go?Invoke(go,g_getTransform,nullptr):nullptr;
+        if(t)Actors::Maintain(t);
+    }
+    void Start(){
+        if(attempted||!Actors::Holding()||!g_host||!g_host->queryService||!ownerMethod||!g_getTransform)return;
+        attempted=true;
+        static const GakuActorEntryBinding binding{GAKU_SERVICE_VERSION,sizeof(GakuActorEntryBinding),
+            GAKU_ACTOR_ENTRY_BEFORE,"gakusrm.actor-scale",Before,nullptr};
+        if(g_host->queryService(g_host->hostContext,GAKU_SERVICE_ACTOR_ENTRY,GAKU_SERVICE_VERSION,
+               sizeof(service),&service)==GAKU_OK&&service.registerEntry&&service.unregisterEntry)
+            registered=service.registerEntry(service.context,&binding)==GAKU_OK;
+        Log("[Pick] actor scale before LateUpdate=%d (tick and render fallback)",int(registered));
+    }
+    void Stop(){
+        if(registered){registered=false;service.unregisterEntry(service.context,GAKU_ACTOR_ENTRY_BEFORE);}
+        attempted=false;
+    }
+}
+
 #include "Handles.inl"
 #include "Monitor.inl"
     void BindStudio(){
         auto method=[](void* c,const char* n,int argc=0){return c?g_api.methodFromName(c,n,argc):nullptr;};
-        Surface::Bind();Picture::Bind();
+        Surface::Bind();Ink::Bind();Picture::Bind();
         replayTransform=Studio::ReplayTransform;
         auto renderer=g_api.classFromName(coreModule,"UnityEngine","Renderer");
         Copies::materials=method(renderer,"get_sharedMaterials");
@@ -751,7 +790,7 @@ namespace Picker
     }
     void Run() {
         struct PresentOnExit { ~PresentOnExit(){Overlay::Pump();} } pump;
-        Studio::Poll();Actors::Poll();Surface::Poll();Picture::Poll();
+        Studio::Poll();Actors::Poll();Ink::Poll();ActorSync::Start();Surface::Poll();Picture::Poll();
         auto now=GetTickCount64();
         ModelMonitor::UpdateSnapshot(now);
         std::vector<std::pair<std::string,int>> work;
@@ -811,11 +850,26 @@ namespace Picker
                 Publish();return true;
             }
             if(cmd=="treeClose"){treeJson="[]";Arrange::branches.clear();Publish();return true;}
+            if(cmd.starts_with("ink:")||cmd=="inkReset"){
+                Ink::Command(item.second,cmd);Publish();return true;
+            }
+            if(cmd=="actorHold"||cmd=="actorRelative"){
+                Actors::Configure(cmd=="actorHold"?item.second!=0:actorHold,cmd=="actorRelative"?item.second!=0:actorRelative);
+                Publish();return true;
+            }
             if(cmd=="handles"){
                 handleMode=std::clamp(item.second,0,3);
                 if(!handleMode)Handles::Stop();
                 Report(handleMode?"右键拖动道具坐标轴，Shift 微调，Esc 取消":"三轴手柄已关闭");
                 Publish();return true;
+            }
+            if(cmd.starts_with("frame:")){
+                auto it=entities.find(item.second);
+                if(it==entities.end()||selected.size()!=1||!selected.contains(item.second)||
+                   it->second.hidden||it->second.locked)return true;
+                auto prefix="frame:"+std::to_string(it->second.generation)+":";
+                if(!cmd.starts_with(prefix+"prop")||cmd.size()<=prefix.size()+7||cmd[prefix.size()+6]!='=')return true;
+                cmd.erase(0,prefix.size());
             }
             if(cmd=="propBegin"||cmd=="propEnd"){gesture=cmd=="propBegin"?++sequence:0;return true;}
             if((cmd.starts_with("prop")&&cmd.size()>7&&cmd[6]=='=')||cmd=="resetBackdrop"||cmd=="resetProps"||
@@ -937,18 +991,34 @@ namespace Picker
                 if(cmd=="picture"){Picture::Show(target);continue;}
                 if(cmd.starts_with("actorAt:")){
                     int key=0;auto end=cmd.data()+cmd.size();auto r=std::from_chars(cmd.data()+8,end,key);
-                    if(r.ec==std::errc{}&&r.ptr==end&&key)Actors::Arm(target,key);
+                    if(r.ec==std::errc{}&&r.ptr==end&&key){Actors::Arm(target,key);Project::Parts();}
                     continue;
                 }
-                if(cmd=="actorArm"){Actors::Arm(target);continue;}
-                if(cmd=="actorOff"){Actors::Disarm();Report("已退出角色编辑，保留当前变换");continue;}
-                if(cmd=="actorReset"||cmd=="actorAll"){Actors::Reset(cmd=="actorAll");continue;}
+                if(cmd=="actorArm"){Actors::Arm(target);Project::Parts();continue;}
+                if(cmd=="actorOff"){Actors::Disarm();Handles::Stop();Report("已退出编辑，保持中的角色 "+std::to_string(heldActors)+" 个");continue;}
+                if(cmd=="actorReset"||cmd=="actorAll"){
+                    bool all=cmd=="actorAll";
+                    if((all||Actors::Current())&&!Ink::Clear(all?0:Actors::rootId)){
+                        Report("角色材质尚未还原，请重试");continue;
+                    }
+                    Actors::Reset(all);continue;
+                }
                 if(cmd.starts_with("pose:")){Actors::Move(cmd,target);continue;}
                 if(cmd=="duplicate"){Copies::Duplicate(target,view.mask);continue;}
                 if(cmd=="dropCopy"){Copies::Remove(target);continue;}
                 if(cmd=="tree"){Arrange::Tree();continue;}
                 if(cmd=="branch"){Arrange::Select(target);continue;}
                 if(cmd.starts_with("nudge")){Arrange::Nudge(cmd);continue;}
+                if(cmd=="parts"){Project::Parts();continue;}
+                if(cmd=="partHide"||cmd=="partShow"){Project::Toggle(target,cmd=="partShow",view.mask);continue;}
+                if(cmd.starts_with("place:")){Project::Place(cmd);continue;}
+                if(cmd=="saveProject"||cmd=="saveActor"){Project::Save(target,cmd=="saveActor");continue;}
+                if(cmd.starts_with("project:")){Project::Load(cmd.substr(8),view.mask);Project::Parts();continue;}
+                if(cmd.starts_with("preset:")){
+                    Project::Preset p;
+                    bool ok=actorTarget==target&&Project::Parse(cmd.substr(7),p)&&Project::Apply(p);
+                    Report(ok?"已应用角色预设":"未完全应用，请检查绑定、描边支持及缩放范围");continue;
+                }
                 if(cmd=="saveLayout"){Studio::SaveLayout(target);continue;}
                 if(cmd.starts_with("layout:")){
                     Studio::LoadLayout(cmd.substr(7),view.mask);
@@ -1010,7 +1080,7 @@ namespace Picker
                 Log("[Pick] slow action %llu ms",GetTickCount64()-now);
             Studio::SyncValues();
             Publish();
-            if(Arrange::branches.empty()&&Copies::owned.empty()&&undo.empty()&&redo.empty()&&!mode && selected.empty() && alternatives.empty() && std::none_of(entities.begin(),entities.end(),[](auto& p){return p.second.hidden||p.second.locked;})){
+            if(Actors::poses.empty()&&Arrange::branches.empty()&&Copies::owned.empty()&&undo.empty()&&redo.empty()&&!mode && selected.empty() && alternatives.empty() && std::none_of(entities.begin(),entities.end(),[](auto& p){return p.second.hidden||p.second.locked;})){
                 entities.clear();ForgetCandidates();
             }
         }
@@ -1049,9 +1119,9 @@ namespace Picker
         Overlay::Submit(std::move(snapshot));
     }
     void Stop() {
-        ModelMonitor::Stop();Arrange::Finish();PickerKeys::Stop();
+        ActorSync::Stop();ModelMonitor::Stop();Arrange::Finish();PickerKeys::Stop();
         PixelPick::Stop();
-        Picture::active.reset();Surface::Reset(0);Actors::Reset(true);
+        Picture::active.reset();Surface::Reset(0);Ink::Clear(0);Actors::Reset(true);
         Studio::Stop();
         Seg::preparing=false;
         if(Seg::job.valid())Seg::job.wait();

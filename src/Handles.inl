@@ -6,6 +6,7 @@ int hot=-1,axis=-1,kind=0,id=0;
 uint64_t generation=0,token=0;
 float startValue{},lastValue{};
 Vec3 startVector{};
+unsigned startAxes=0;
 bool startedWorld=false,startedActor=false;
 POINT origin{};
 int lastMode=-1;
@@ -103,10 +104,15 @@ bool Tick(HWND win,bool allowed,POINT pt,bool press,bool down,bool fine,bool esc
         kind=handleMode-1;Vec3 vec{};
         if(!Studio::api.read[kind]||!Value(t,Studio::api.read[kind],vec))return true;
         axis=hit;id=target;generation=e.generation;origin=pt;direction=frame.axes[axis];
+        startAxes=actor?Actors::HeldAxes(kind):0;
         startedActor=bool(actor);startVector=vec;startedWorld=worldSpace;
         startValue=lastValue=Studio::Component(vec,axis);token=++sequence;
     }
     if(axis<0)return hit>=0;
+    if(actor&&escape){
+        if(Actors::CancelDrag(kind,startVector,startAxes))Report("已取消角色拖动");
+        axis=-1;Publish();return true;
+    }
     float value=escape?startValue:startValue+Arrange::Snap(Delta(direction,pt.x-origin.x,pt.y-origin.y,kind,fine),kind);
     if(std::isfinite(value)&&value!=lastValue){
         auto saved=gesture;gesture=token;
@@ -114,12 +120,17 @@ bool Tick(HWND win,bool allowed,POINT pt,bool press,bool down,bool fine,bool esc
         Vec3 v=startVector;
         bool ok=false;
         if(actor){
+            Vec3 previous=startVector;
+            float lastDelta=lastValue-startValue;
+            if(kind==0)Arrange::Translate(t,previous,axis,lastDelta);
+            else if(kind==2)Actors::Scale(previous,lastDelta);
+            else Actors::Axis(previous,axis)=lastValue;
             float delta=value-startValue;
-            if(kind==0)ok=Arrange::Translate(t,v,axis,delta)&&Actors::Write(0,v);
+            if(kind==0)ok=Arrange::Translate(t,v,axis,delta)&&Actors::Write(0,v,previous);
             else{
-                if(kind==2){v.x+=delta;v.y+=delta;v.z+=delta;}
+                if(kind==2){if(!Actors::Scale(v,delta)){gesture=saved;axis=-1;Publish();return true;}}
                 else (axis==0?v.x:axis==1?v.y:v.z)=value;
-                ok=Actors::Write(kind,v);
+                ok=Actors::Write(kind,v,previous);
             }
         }else ok=kind==0&&worldSpace?
             Arrange::Translate(t,v,axis,value-startValue)&&Studio::Adjust(cmd,id,&v):

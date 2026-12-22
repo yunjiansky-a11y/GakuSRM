@@ -20,7 +20,7 @@ with sync_playwright() as p:
         if(q.method==='release.open'){window.openedTag=q.params.tag;return reply({accepted:true})}
         if(q.method==='release.check'){
           window.channel=q.params.preview
-          const stable={tag_name:'v0.4.1',prerelease:false,body:'修复测试 <img src=x>'}
+          const stable={tag_name:'v0.4.2',prerelease:false,body:'修复测试 <img src=x>'}
           const data=window.feed??(channel?[{tag_name:'v0.5.0-preview.9'},{tag_name:'v0.5.0-preview.12'},{tag_name:'v9.0.0',draft:true},{tag_name:'v9.0.1/../../'}]:stable)
           window.contentBytes=new TextEncoder().encode(JSON.stringify(data))
           return reply({accepted:true})
@@ -361,10 +361,10 @@ with sync_playwright() as p:
     print('PASS preset save/load and persisted width after reload')
     assert 'scene.list'  in page.evaluate('historyLog')
     page.locator('#srm-release').click()
-    page.locator('#releaseTitle').filter(has_text='v0.4.1').wait_for(timeout=7000)
+    page.locator('#releaseTitle').filter(has_text='v0.4.2').wait_for(timeout=7000)
     assert page.locator('#releaseBody img').count()==0 and '修复测试' in page.locator('#releaseBody').inner_text()
     page.locator('#releaseOpen').click()
-    assert page.evaluate('window.openedTag')=='v0.4.1'
+    assert page.evaluate('window.openedTag')=='v0.4.2'
     page.locator('#skipRelease').click()
     assert page.locator('#srm-release').inner_text()=='版本'
     page.reload()

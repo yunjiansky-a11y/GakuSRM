@@ -9,8 +9,8 @@ GakuSRM（Gakumas Scene Resource Manager）是面向《学园偶像大师》PC �
 ## 主要更新
 
 - 新增角色变换保持，支持绝对锁定与相对偏移。
-- 改进摄影棚角色绑定，支持身体、头发和脸部独立绑定。
-- 新增角色原生描边调节。
+- 摄影棚中可从身体、头发或脸部选中并绑定同一角色。整体变换作用于所属角色控制器，部件可单独管理。
+- 新增角色原生描边调节（实验性），实际效果取决于着色器。
 - 新增角色变换预设和部件独立管理。
 - 新增场景工程保存、导入和导出。
 - 新增道具贴地、等距排列和批量调整。
@@ -34,9 +34,14 @@ GakuSRM（Gakumas Scene Resource Manager）是面向《学园偶像大师》PC �
 
 升级时安装程序会自动备份原有文件，并保留用户资源。
 
-## 注意事项
+## 实验性功能与验证范围
 
-角色原生描边、角色绑定及部分场景编辑功能受游戏内部实现限制，实际效果可能因角色、材质和场景而异。
+自动化测试涵盖模拟场景、Windows 构建、安装和面板交互。以下项目仍需在 Windows 游戏中验证。
+
+- **摄影棚角色绑定与变换保持**：已做模拟层级和变换测试。特殊骨架可能被拒绝绑定。请先小幅移动，检查身体、头发和脸部是否同步，尤其留意动画和物理效果。
+- **角色原生描边（实验性）**：匹配数只表示材质属性已写入并回读。着色器可能忽略该属性，后处理轮廓也可能不受影响。请先隐藏拾取高亮，再对比画面。
+- **置顶监视窗**：建议使用窗口化或无边框模式。置顶、跨显示器 DPI、焦点切换和退出清理仍待实测。
+- **GPU 重叠拾取（实验性）**：默认关闭，仅核对重叠点选，悬停仍使用 CPU。设备不可用、超时或读回失败时回退到 CPU 结果。
 
 本项目与 Bandai Namco、QualiArts 无关。
 
@@ -311,7 +316,13 @@ dist\GakuSRM.dll
 - `deps/imgui` — Dear ImGui（MIT）
 - `include/GakuPlugin.h`、`GakuPluginMetadata.h`、`GakuWebPanel.h` — GakuLoader 插件 ABI
 
-生成完整安装包需要 [v0.3.0 资源压缩包](https://github.com/yunjiansky-a11y/GakuSRM/releases/download/v0.3.0/GakuSRM_v0.3.0.zip)。执行以下命令。脚本核对固定的 SHA-256，仅使用其中的 UI 及命名表。输出位于 dist。开发分支和 PR 生成测试产物。v0.4.1 发布说明合入 main 并通过验证后，由发布任务创建正式版。
+生成完整安装包需要 [v0.3.0 资源压缩包](https://github.com/yunjiansky-a11y/GakuSRM/releases/download/v0.3.0/GakuSRM_v0.3.0.zip)。执行以下命令。脚本核对固定的 SHA-256，仅使用其中的 UI 及命名表。输出位于 dist。开发分支和 PR 生成测试产物。
+
+### v0.4.1 发布与构建记录
+
+[v0.4.1 正式版](https://github.com/yunjiansky-a11y/GakuSRM/releases/tag/v0.4.1) 的标签指向 `aa4481b2`，该提交的 CI 未通过。主分支随后修正了 Windows 链接方式和面板版本测试，[提交 d11846bc 的 CI 已通过](https://github.com/yunjiansky-a11y/GakuSRM/actions/runs/51082124913)。该结果不能确认发布包中的 DLL 是否包含后续修复。
+
+发布时的自动发布步骤仅处理 v0.4.0。安装 v0.4.1 请下载发布页的 Win64 压缩包，并使用随附的 SHA-256 文件核对下载内容。
 
 ~~~powershell
 python tools/package.py GakuSRM_v0.3.0.zip
